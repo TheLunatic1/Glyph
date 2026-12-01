@@ -112,6 +112,8 @@ jobs:
             libxrandr-dev \
             libvulkan-dev \
             libfontconfig1-dev \
+            cmake \
+            clang \
             pkg-config \
             wget
 
@@ -121,7 +123,10 @@ jobs:
         run: |
           $tag = "${{ needs.prepare.outputs.tag }}"
           $ver = "${{ needs.prepare.outputs.version }}"
+          cargo test -p glyph-core embedded_libzt_loads_and_generates_offline_identity
+          if ($LASTEXITCODE -ne 0) { throw "Embedded ZeroTier self-test failed with exit code $LASTEXITCODE" }
           cargo build --workspace --release
+          if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed with exit code $LASTEXITCODE" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
           Copy-Item target/release/glyph-desktop.exe "dist/Glyph-$tag-windows-x64.exe"
@@ -153,8 +158,38 @@ jobs:
         run: |
           TAG="${{ needs.prepare.outputs.tag }}"
           VER="${{ needs.prepare.outputs.version }}"
-          cargo build --workspace --release --target aarch64-apple-darwin
-          cargo build --workspace --release --target x86_64-apple-darwin
+          git clone --depth 1 --branch 1.8.10 --recurse-submodules https://github.com/zerotier/libzt.git /tmp/libzt-src
+          cmake -S /tmp/libzt-src -B /tmp/libzt-arm64 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DBUILD_SHARED_LIB=ON \
+            -DBUILD_STATIC_LIB=OFF \
+            -DBUILD_HOST_SELFTEST=OFF \
+            -DBUILD_HOST_EXAMPLES=OFF \
+            -DALLOW_INSTALL_TARGET=OFF
+          cmake --build /tmp/libzt-arm64 --target zt-shared -j 4
+          strip -x /tmp/libzt-arm64/lib/libzt.dylib || true
+          codesign --force --sign - /tmp/libzt-arm64/lib/libzt.dylib
+
+          cmake -S /tmp/libzt-src -B /tmp/libzt-x64 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DBUILD_SHARED_LIB=ON \
+            -DBUILD_STATIC_LIB=OFF \
+            -DBUILD_HOST_SELFTEST=OFF \
+            -DBUILD_HOST_EXAMPLES=OFF \
+            -DALLOW_INSTALL_TARGET=OFF
+          cmake --build /tmp/libzt-x64 --target zt-shared -j 4
+          strip -x /tmp/libzt-x64/lib/libzt.dylib || true
+          codesign --force --sign - /tmp/libzt-x64/lib/libzt.dylib
+
+          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-arm64/lib/libzt.dylib cargo test -p glyph-core --target aarch64-apple-darwin embedded_libzt_loads_and_generates_offline_identity
+          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-arm64/lib/libzt.dylib cargo build --workspace --release --target aarch64-apple-darwin
+          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-x64/lib/libzt.dylib cargo build --workspace --release --target x86_64-apple-darwin
 
           mkdir -p "dist/Glyph.app/Contents/MacOS" "dist/Glyph.app/Contents/Resources"
           lipo -create \
@@ -220,7 +255,22 @@ jobs:
         run: |
           TAG="${{ needs.prepare.outputs.tag }}"
           VER="${{ needs.prepare.outputs.version }}"
-          cargo build --workspace --release
+          git clone --depth 1 --branch 1.8.10 --recurse-submodules https://github.com/zerotier/libzt.git /tmp/libzt-src
+          cmake -S /tmp/libzt-src -B /tmp/libzt-linux \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DBUILD_SHARED_LIB=ON \
+            -DBUILD_STATIC_LIB=OFF \
+            -DBUILD_HOST_SELFTEST=OFF \
+            -DBUILD_HOST_EXAMPLES=OFF \
+            -DALLOW_INSTALL_TARGET=OFF
+          cmake --build /tmp/libzt-linux --target zt-shared -j 4
+          strip --strip-unneeded /tmp/libzt-linux/lib/libzt.so || true
+
+          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-linux/lib/libzt.so cargo test -p glyph-core embedded_libzt_loads_and_generates_offline_identity
+          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-linux/lib/libzt.so cargo build --workspace --release
           mkdir -p dist/tarball dist/AppDir/usr/bin
           cp target/release/glyph-desktop target/release/glyph-mcp assets/logo.png dist/tarball/
           tar -czf "dist/Glyph-$TAG-linux-x64.tar.gz" -C dist/tarball .

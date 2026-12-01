@@ -1,3 +1,18 @@
+## v3.0.2 — Built-in ZeroTier Virtual Network Node (`libzt`)
+
+> **Upgrading from `v3.0.1`?** Click **View Release Notes & Update -> Download & Install -> Restart & Install** right inside Glyph! (If you are still on Windows `v3.0.0`, install [`Glyph-Setup-3.0.2.exe`](https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-Setup-3.0.2.exe) once directly.)
+
+### What's New & Fixed
+- **Built-in, Clientless ZeroTier Support (`libzt`):**
+  - Restores full embedded ZeroTier virtual networking across **Windows (`x64`)**, **macOS Universal (`arm64` + `x64`)**, and **Linux (`x64`)** — connect directly to private ZeroTier hosts (e.g. `10.x.x.x`) with **zero** OS-level ZeroTier One installation and **zero** admin/TUN/TAP driver privileges required.
+  - Replaces the temporary `v3.0.0`/`v3.0.1` system-routing fallback across SSH, SFTP, Tunnels, Docker/Compose, VNC-over-SSH, Port Knocking, Bastion/`ProxyJump` hops, and `glyph-mcp` (`glyph_connect_server`).
+- **Seamless Glyph v2 Identity & Authorization Migration:**
+  - Automatically migrates existing Glyph v2 `zt_node` identities, network memberships (`networks.d`), and peer caches (`peers.d`) into Glyph v3 on first connect so already-authorized nodes connect immediately without re-authorizing in ZeroTier Central.
+- **Live ZeroTier Diagnostics & Node ID Visibility:**
+  - Displays your built-in 10-character ZeroTier Node ID right in the Server Configuration form and live connection status feed, with actionable authorization prompts if a private network marks the node `ACCESS_DENIED`.
+
+---
+
 ## v3.0.1 — Window Lifecycle & Resizing, Live Activity Logger, Focus-Safe MCP & Updater Fix
 
 > **Upgrading from Windows `v3.0.0`?** Because `v3.0.0` contained a Windows self-updater launcher bug (`0x0800_0008`), install [`Glyph-Setup-3.0.1.exe`](https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/Glyph-Setup-3.0.1.exe) once directly. Starting from `v3.0.1`, one-click in-app **Restart & Install** updates work automatically end-to-end.

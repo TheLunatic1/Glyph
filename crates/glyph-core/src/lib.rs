@@ -14,3 +14,4 @@ pub mod telnet;
 pub mod tunnels;
 pub mod updater;
 pub mod vault;
+pub mod zerotier;

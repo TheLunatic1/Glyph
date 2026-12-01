@@ -85,6 +85,7 @@ pub struct ServerFormState {
     pub passphrase: String,
     pub show_passphrase: bool,
     pub zerotier: String,
+    pub zt_node_id: Option<String>,
     pub proxy_jump_id: Option<String>,
     pub forward_agent: bool,
     pub auto_log: bool,
@@ -115,6 +116,7 @@ impl Default for ServerFormState {
             passphrase: String::new(),
             show_passphrase: false,
             zerotier: String::new(),
+            zt_node_id: glyph_core::zerotier::local_node_id_if_known(),
             proxy_jump_id: None,
             forward_agent: false,
             auto_log: false,
@@ -159,6 +161,7 @@ impl ServerFormState {
             passphrase: String::new(),
             show_passphrase: false,
             zerotier: s.zerotier.clone(),
+            zt_node_id: glyph_core::zerotier::local_node_id_if_known(),
             proxy_jump_id: s.proxy_jump_id.clone(),
             forward_agent: s.forward_agent,
             auto_log: s.auto_log,
@@ -188,6 +191,10 @@ impl ServerFormState {
             return Err(
                 "Username is required unless an Identity or Group supplies it.".to_string(),
             );
+        }
+        let zt_trimmed = self.zerotier.trim();
+        if !zt_trimmed.is_empty() {
+            glyph_core::zerotier::parse_network_id(zt_trimmed).map_err(|e| e.to_string())?;
         }
         let tags: Vec<String> = self
             .tags
@@ -1325,13 +1332,26 @@ fn view_server_form<'a>(
                         .spacing(5),
                     )
                     .width(Length::Fill),
-                    container(labeled_input(
-                        "ZeroTier Network ID (16 hex chars, optional)",
-                        "e.g. 8056c2e21c000001",
-                        &f.zerotier,
-                        false,
-                        ManagerMsg::FormZerotierChanged,
-                    ))
+                    container(
+                        column![
+                            text(match &f.zt_node_id {
+                                Some(nid) => format!(
+                                    "ZeroTier Network ID (Built-in Node: {nid})"
+                                ),
+                                None => "ZeroTier Network ID (16 hex chars, built-in node)"
+                                    .to_string(),
+                            })
+                            .size(11)
+                            .color(TEXT_SECONDARY),
+                            text_input("e.g. 8056c2e21c000001", &f.zerotier)
+                                .size(13)
+                                .padding([8, 10])
+                                .style(dark_input)
+                                .on_input(ManagerMsg::FormZerotierChanged),
+                        ]
+                        .spacing(5)
+                        .width(Length::Fill),
+                    )
                     .width(Length::Fill),
                 ]
                 .spacing(12),

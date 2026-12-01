@@ -276,13 +276,6 @@ impl SshSession {
         event_tx: mpsc::UnboundedSender<SessionEvent>,
         host_key_tx: mpsc::UnboundedSender<HostKeyPrompt>,
     ) -> Result<ConnectOutcome> {
-        if !config.zerotier.trim().is_empty() {
-            let _ = event_tx.send(SessionEvent::Status(format!(
-                "Note: Built-in ZeroTier node is deferred in v3 alpha; connecting to {}:{} over system routing.",
-                config.host, config.port
-            )));
-        }
-
         let known_hosts = Arc::new(known_hosts);
         let newly_trusted = Arc::new(Mutex::new(Vec::new()));
         let intentional_close = Arc::new(AtomicBool::new(false));
@@ -665,6 +658,59 @@ fn connect_recursive<'a>(
             )
             .await
             .map_err(|_| anyhow!("SSH handshake timed out for {}:{}", config.host, config.port))?
+            .map_err(|e| anyhow!("SSH connection failed: {e}"))?
+        } else if !config.zerotier.trim().is_empty() {
+            if !config.port_knock.is_empty() {
+                crate::zerotier::perform_port_knock_over_zerotier(
+                    &config.zerotier,
+                    &config.host,
+                    &config.port_knock,
+                    Some(&event_tx),
+                )
+                .await?;
+            }
+            let stream = crate::zerotier::connect_tcp_stream(
+                &config.zerotier,
+                &config.host,
+                config.port,
+                Some(&event_tx),
+            )
+            .await?;
+            let _ = event_tx.send(SessionEvent::Status(format!(
+                "Establishing SSH handshake with {}:{} over ZeroTier...",
+                config.host, config.port
+            )));
+            let handler = GlyphHandler {
+                host: config.host.clone(),
+                port: config.port,
+                known_hosts,
+                host_key_tx,
+                newly_trusted,
+                disconnect_tx: if is_target {
+                    Some(event_tx.clone())
+                } else {
+                    None
+                },
+                intentional_close,
+                remote_tunnels: if is_target {
+                    remote_tunnels
+                } else {
+                    Arc::new(Mutex::new(HashMap::new()))
+                },
+                forward_agent: is_target && config.forward_agent,
+            };
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                client::connect_stream(russh_cfg, stream, handler),
+            )
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "SSH handshake timed out over ZeroTier for {}:{}",
+                    config.host,
+                    config.port
+                )
+            })?
             .map_err(|e| anyhow!("SSH connection failed: {e}"))?
         } else {
             if !config.port_knock.is_empty() {
