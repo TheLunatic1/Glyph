@@ -1,3 +1,24 @@
+## v3.0.3 — Linux Terminal Installer & Headless CLI / Interactive TUI (`glyph`)
+
+> **Install or upgrade directly from any Linux (or macOS) terminal** with zero GUI dependencies (`--cli`, default) or install the full Desktop + MCP suite (`--desktop` / `--appimage`):
+> ```bash
+> curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash
+> ```
+
+### What's New
+- **Standalone Headless Terminal CLI & Interactive TUI (`glyph`):**
+  - Launch **`glyph`** with no arguments in any terminal (even headless Linux servers over SSH with no X11/Wayland display) to browse saved servers, filter live with `/`, open interactive SSH sessions, inspect **live CPU/RAM/Disk/Net/GPU telemetry (`s`)**, and manage **Docker/Podman containers (`d`)**.
+  - Full direct CLI subcommands for automation & scripting using your encrypted Glyph Vault and built-in **clientless ZeroTier (`libzt`)** engine:
+    - `glyph ls`, `glyph add`, `glyph rm`, `glyph connect <target>`, `glyph exec <target> -- <cmd>`
+    - `glyph stats <target> [-w]`, `glyph sftp <target> ls|get|put|cat|mkdir|rm`
+    - `glyph tunnel <target> -L/-R/-D`, `glyph docker <target> ps|start|stop|restart|logs|inspect|compose`
+    - `glyph import ssh-config|vault`, `glyph export`, `glyph keys`, `glyph known-hosts`, `glyph zerotier`, `glyph mcp status|install`
+- **Terminal-Native Lifecycle (`scripts/install.sh` + `glyph update`):**
+  - `glyph update [--check]` checks GitHub Releases, verifies **SHA-256** against `SHA256SUMS.txt`, and upgrades both `glyph` CLI and any installed Desktop/MCP binaries atomically in-place.
+  - `glyph desktop install [--appimage]`, `glyph desktop launch`, and `glyph uninstall [--desktop|--all]` let you install, launch, update, or remove everything from your terminal without opening a browser.
+
+---
+
 ## v3.0.2 — Built-in ZeroTier Virtual Network Node (`libzt`)
 
 > **Upgrading from `v3.0.1`?** Click **View Release Notes & Update -> Download & Install -> Restart & Install** right inside Glyph! (If you are still on Windows `v3.0.0`, install [`Glyph-Setup-3.0.2.exe`](https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-Setup-3.0.2.exe) once directly.)

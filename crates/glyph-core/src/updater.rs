@@ -340,6 +340,23 @@ pub fn select_desktop_update_asset(
     select_desktop_asset_from_slice(&release.assets)
 }
 
+/// Selects the standalone CLI release artifact for an explicit OS identifier.
+pub fn select_cli_update_asset_for(assets: &[ReleaseAsset], os: &str) -> Option<ReleaseAsset> {
+    match os {
+        "linux" => find_asset(assets, |n| n.ends_with("-linux-x64-cli.tar.gz"))
+            .or_else(|| find_asset(assets, |n| n.ends_with("-linux-x64.tar.gz"))),
+        "macos" => find_asset(assets, |n| n.ends_with("-macos-universal-cli.tar.gz"))
+            .or_else(|| find_asset(assets, |n| n.ends_with("-macos-universal.zip"))),
+        "windows" => find_asset(assets, |n| n.ends_with("-windows-x64.zip")),
+        _ => None,
+    }
+}
+
+/// Selects the standalone CLI release artifact for the current host OS.
+pub fn select_cli_update_asset(release: &ReleaseInfo) -> Option<ReleaseAsset> {
+    select_cli_update_asset_for(&release.assets, std::env::consts::OS)
+}
+
 async fn fetch_expected_sha256(
     client: &reqwest::Client,
     checksums_url: Option<&str>,
@@ -359,9 +376,11 @@ async fn fetch_expected_sha256(
     parse_sha256_for_asset(&body, asset_name)
 }
 
-/// Streams the selected update asset to `dest_dir`, verifies SHA-256 when available, and supports cancellation.
-pub async fn download_update_asset(
+/// Streams a named release asset to `dest_dir`, verifies SHA-256 when available, and supports cancellation.
+pub async fn download_named_release_asset(
     release: &ReleaseInfo,
+    asset: &ReleaseAsset,
+    install_kind: UpdateInstallKind,
     dest_dir: &Path,
     cancel: CancellationToken,
     on_progress: impl Fn(UpdateDownloadProgress) + Send + 'static,
@@ -370,14 +389,6 @@ pub async fn download_update_asset(
         bail!("Update download cancelled");
     }
     ensure_rustls_ring_provider();
-
-    let (asset, install_kind) = select_desktop_update_asset(release).ok_or_else(|| {
-        anyhow!(
-            "No compatible update binary found in {} for {}",
-            release.tag_name,
-            std::env::consts::OS
-        )
-    })?;
 
     let client = reqwest::Client::builder()
         .user_agent("Glyph-Desktop")
@@ -514,6 +525,26 @@ pub async fn download_update_asset(
         sha256_verified,
         install_kind,
     })
+}
+
+/// Streams the selected desktop update asset to `dest_dir`, verifies SHA-256 when available, and supports cancellation.
+pub async fn download_update_asset(
+    release: &ReleaseInfo,
+    dest_dir: &Path,
+    cancel: CancellationToken,
+    on_progress: impl Fn(UpdateDownloadProgress) + Send + 'static,
+) -> Result<DownloadedUpdate> {
+    if cancel.is_cancelled() {
+        bail!("Update download cancelled");
+    }
+    let (asset, install_kind) = select_desktop_update_asset(release).ok_or_else(|| {
+        anyhow!(
+            "No compatible update binary found in {} for {}",
+            release.tag_name,
+            std::env::consts::OS
+        )
+    })?;
+    download_named_release_asset(release, &asset, install_kind, dest_dir, cancel, on_progress).await
 }
 
 fn build_progress(downloaded_bytes: u64, total_bytes: u64, elapsed_secs: f64) -> UpdateDownloadProgress {
@@ -981,6 +1012,43 @@ mod tests {
                 UpdateInstallKind::LinuxAppImage
             ))
         );
+        assert_eq!(
+            select_desktop_update_asset_for(&assets, "linux", false, false, false, false)
+                .map(|(a, k)| (a.name, k)),
+            Some((
+                "Glyph-v3.0.0-linux-x64.tar.gz".into(),
+                UpdateInstallKind::LinuxTarball
+            ))
+        );
+    }
+
+    #[test]
+    fn cli_asset_selection_prefers_cli_tarballs_without_desktop_collision() {
+        let mut assets = sample_release_assets();
+        assets.push(ReleaseAsset {
+            name: "Glyph-v3.0.3-linux-x64-cli.tar.gz".into(),
+            download_url: "https://example.invalid/Glyph-v3.0.3-linux-x64-cli.tar.gz".into(),
+            size: 300,
+        });
+        assets.push(ReleaseAsset {
+            name: "Glyph-v3.0.3-macos-universal-cli.tar.gz".into(),
+            download_url: "https://example.invalid/Glyph-v3.0.3-macos-universal-cli.tar.gz".into(),
+            size: 350,
+        });
+
+        assert_eq!(
+            select_cli_update_asset_for(&assets, "linux").map(|a| a.name),
+            Some("Glyph-v3.0.3-linux-x64-cli.tar.gz".into())
+        );
+        assert_eq!(
+            select_cli_update_asset_for(&assets, "macos").map(|a| a.name),
+            Some("Glyph-v3.0.3-macos-universal-cli.tar.gz".into())
+        );
+        assert_eq!(
+            select_cli_update_asset_for(&assets, "windows").map(|a| a.name),
+            Some("Glyph-v3.0.0-windows-x64.zip".into())
+        );
+        // Desktop selector must still pick the full GUI tarball on Linux, never `-cli.tar.gz`.
         assert_eq!(
             select_desktop_update_asset_for(&assets, "linux", false, false, false, false)
                 .map(|(a, k)| (a.name, k)),

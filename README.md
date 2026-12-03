@@ -6,7 +6,7 @@
 
 **High-performance, 100% pure-Rust SSH client, server telemetry suite, dual-pane SFTP manager, Docker/Podman console, VNC-over-SSH viewer, and 36-tool MCP AI host.**
 
-*Made by [TheLunatic1 (Salman Toha)](https://github.com/TheLunatic1)* · **v3.0.0** · Apache-2.0
+*Made by [TheLunatic1 (Salman Toha)](https://github.com/TheLunatic1)* · **v3.0.3** · Apache-2.0
 
 <p>
   <a href="https://github.com/TheLunatic1/Glyph/releases"><img src="https://img.shields.io/github/v/release/TheLunatic1/Glyph?style=flat-square&color=6366f1" alt="Latest Release" /></a>
@@ -69,9 +69,40 @@ Prebuilt installers and binaries for **Windows**, **macOS (Apple Silicon + Intel
 
 | Platform | Artifacts |
 |---|---|
-| **Windows (x64)** | `Glyph-Setup-<version>.exe` *(installer with automatic in-app updates)*, `Glyph-v<version>-windows-x64.exe`, `Glyph-v<version>-windows-x64.zip` *(contains `Glyph.exe` + `glyph-mcp.exe`)* |
-| **macOS (Universal)** | `Glyph-v<version>-macos-universal.dmg`, `Glyph-v<version>-macos-universal.zip` *(contains `Glyph.app` with bundled `glyph-mcp`)* |
-| **Linux (x64)** | `Glyph-v<version>-linux-x64.AppImage`, `Glyph-v<version>-linux-x64.tar.gz` *(contains `glyph-desktop` + `glyph-mcp`)* |
+| **Windows (x64)** | `Glyph-Setup-<version>.exe` *(installer with automatic in-app updates)*, `Glyph-v<version>-windows-x64.exe`, `Glyph-v<version>-windows-x64.zip` *(contains `Glyph.exe`, `glyph-mcp.exe`, `glyph.exe`)* |
+| **macOS (Universal)** | `Glyph-v<version>-macos-universal.dmg`, `Glyph-v<version>-macos-universal.zip` *(contains `Glyph.app` with bundled `glyph-mcp` & `glyph`)*, `Glyph-v<version>-macos-universal-cli.tar.gz` |
+| **Linux (x64)** | `Glyph-v<version>-linux-x64.AppImage`, `Glyph-v<version>-linux-x64.tar.gz` *(contains `glyph-desktop`, `glyph-mcp`, `glyph`)*, `Glyph-v<version>-linux-x64-cli.tar.gz` *(headless terminal CLI & TUI)* |
+
+### Linux / macOS Terminal One-Liner & Headless CLI / TUI (`glyph`)
+
+Install, update, and run Glyph completely from the terminal without downloading installers in a browser:
+
+```bash
+# Headless terminal CLI & interactive TUI only (zero GUI/X11/Wayland deps)
+curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash
+
+# Full Desktop GUI + MCP server + CLI from the terminal
+curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash -s -- --desktop
+
+# AppImage Desktop + CLI on Linux
+curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash -s -- --appimage
+```
+
+Common terminal commands once `glyph` is on your `PATH`:
+
+```bash
+glyph                                  # Launch interactive Ratatui TUI (servers, live stats, Docker)
+glyph ls                               # List saved Vault hosts
+glyph connect myserver                 # Interactive SSH (supports ProxyJump & built-in ZeroTier)
+glyph exec myserver -- uptime -p       # Run a remote command
+glyph sftp myserver put app.tgz /tmp/  # SFTP upload/download/ls/cat/mkdir/rm
+glyph tunnel myserver -L 8080:127.0.0.1:80 -D 1080
+glyph docker myserver ps               # Inspect & control Docker/Podman/Compose
+glyph stats myserver --watch           # Live CPU/RAM/Disk/Net/GPU dashboard
+glyph desktop install                  # Install/update Desktop GUI from CLI later
+glyph update                           # In-place SHA-256 verified self-update
+glyph uninstall --all                  # Cleanly uninstall binaries (keeps Vault unless --purge-data)
+```
 
 > **Built-In In-App Auto-Updater:** Glyph checks GitHub Releases on startup and in **Settings → Updates**, displays release notes with streaming download progress, verifies binaries against `SHA256SUMS.txt`, and supports one-click **Restart & Install**. Existing **Glyph v2.7.6 (Electron)** users also receive an automatic upgrade prompt via `latest.yml` / `latest-mac.yml` / `latest-linux.yml`.
 
@@ -139,6 +170,7 @@ Glyph/
     ├── glyph-vnc/            # Pure-Rust RFB 3.8 client & Iced VNC viewport
     ├── glyph-api/            # Axum loopback REST API (127.0.0.1:15354) + UI event bus
     ├── glyph-mcp/            # Standalone stdio JSON-RPC 2.0 MCP server (auto-launches GUI)
+    ├── glyph-cli/            # Headless terminal CLI & Ratatui TUI (`glyph`, zero GUI deps)
     └── glyph-desktop/        # Cross-platform Iced multi-window app, tray, palette & modals
 ```
 

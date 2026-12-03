@@ -51,6 +51,10 @@ jobs:
             libfontconfig1-dev \
             pkg-config
 
+      - name: Validate scripts/install.sh syntax
+        if: matrix.os == 'ubuntu-latest'
+        run: bash -n scripts/install.sh
+
       - name: Verify zero OpenSSL / aws-lc-sys / cmake build dependencies
         shell: bash
         run: |

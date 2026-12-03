@@ -1,0 +1,25 @@
+[package]
+name = "glyph-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "glyph"
+path = "src/main.rs"
+
+[dependencies]
+glyph-core = { path = "../glyph-core" }
+tokio.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tokio-util.workspace = true
+directories.workspace = true
+flate2.workspace = true
+tar.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+rpassword.workspace = true
