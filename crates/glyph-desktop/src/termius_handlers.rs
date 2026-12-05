@@ -110,6 +110,13 @@ impl GlyphApp {
             action: PaletteAction::OpenLocalTerminal,
         });
         items.push(PaletteItem {
+            title: "Open Terminal Mode (TUI)".to_string(),
+            subtitle: "Launch interactive Glyph Terminal UI (glyph-cli) in a console window"
+                .to_string(),
+            badge: "Quick Launch".to_string(),
+            action: PaletteAction::OpenTerminalTui,
+        });
+        items.push(PaletteItem {
             title: "Serial / UART Console".to_string(),
             subtitle: "Connect to COM / ttyUSB / ttyACM hardware console".to_string(),
             badge: "Quick Launch".to_string(),
@@ -280,6 +287,7 @@ impl GlyphApp {
                 self.show_manager_window()
             }
             PaletteAction::OpenLocalTerminal => self.open_quick_terminal(QuickProtocol::LocalShell),
+            PaletteAction::OpenTerminalTui => self.handle_manager_msg(ManagerMsg::OpenTerminalTui),
             PaletteAction::OpenSerial => self.open_quick_terminal(QuickProtocol::Serial),
             PaletteAction::OpenTelnet => self.open_quick_terminal(QuickProtocol::Telnet),
             PaletteAction::OpenIdentities => {
@@ -300,7 +308,7 @@ impl GlyphApp {
                 self.show_manager_window()
             }
             PaletteAction::OpenSettings => {
-                self.open_settings_modal_tab(SettingsTab::AiAgents);
+                self.open_settings_modal_tab(SettingsTab::Interface);
                 self.show_manager_window()
             }
             PaletteAction::OpenSyncSettings => {

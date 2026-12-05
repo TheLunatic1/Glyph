@@ -69,11 +69,17 @@ Prebuilt installers and binaries for **Windows**, **macOS (Apple Silicon + Intel
 
 | Platform | Artifacts |
 |---|---|
-| **Windows (x64)** | `Glyph-Setup-<version>.exe` *(installer with automatic in-app updates)*, `Glyph-v<version>-windows-x64.exe`, `Glyph-v<version>-windows-x64.zip` *(contains `Glyph.exe`, `glyph-mcp.exe`, `glyph.exe`)* |
-| **macOS (Universal)** | `Glyph-v<version>-macos-universal.dmg`, `Glyph-v<version>-macos-universal.zip` *(contains `Glyph.app` with bundled `glyph-mcp` & `glyph`)*, `Glyph-v<version>-macos-universal-cli.tar.gz` |
-| **Linux (x64)** | `Glyph-v<version>-linux-x64.AppImage`, `Glyph-v<version>-linux-x64.tar.gz` *(contains `glyph-desktop`, `glyph-mcp`, `glyph`)*, `Glyph-v<version>-linux-x64-cli.tar.gz` *(headless terminal CLI & TUI)* |
+| **Windows (x64)** | `Glyph-Setup-<version>.exe` *(Desktop GUI + Terminal CLI/TUI + MCP installer)*, `Glyph-v<version>-windows-x64.exe` *(standalone Desktop GUI)*, `Glyph-v<version>-windows-x64-cli.exe` *(standalone Terminal CLI/TUI)*, `Glyph-v<version>-windows-x64.zip` *(contains `Glyph.exe`, `glyph-cli.exe`, `glyph-mcp.exe`)* |
+| **macOS (Universal)** | `Glyph-v<version>-macos-universal.dmg`, `Glyph-v<version>-macos-universal.zip` *(contains `Glyph.app` with `Glyph` GUI, `glyph-cli` & `glyph-mcp`)*, `Glyph-v<version>-macos-universal-cli.tar.gz` |
+| **Linux (x64)** | `Glyph-v<version>-linux-x64.AppImage`, `Glyph-v<version>-linux-x64.tar.gz` *(contains `glyph-desktop`, `glyph-mcp`, `glyph-cli`)*, `Glyph-v<version>-linux-x64-cli.tar.gz` *(headless terminal CLI & TUI)* |
 
-### Linux / macOS Terminal One-Liner & Headless CLI / TUI (`glyph`)
+### Desktop GUI + Terminal CLI / TUI — Your Choice
+
+Glyph gives you both interfaces out of the box so you can use whichever fits your workflow:
+- **Desktop GUI (`Glyph.exe` / `Glyph.app` / `glyph-desktop`):** Always the default when launching Glyph — full graphical workspace, multi-tab GPU terminal, dual-pane SFTP, VNC-over-SSH, tunnels, and live telemetry charts. Click **Terminal UI (TUI)** under Quick Launch (or change your default under **Settings → Interface & Mode**) anytime.
+- **Terminal CLI & TUI (`glyph-cli`, plus `glyph` symlink on Linux/macOS):** Lightweight keyboard-driven terminal TUI and scriptable CLI with zero GUI dependencies. Press **`g`** inside the TUI (or run `glyph-cli gui`) anytime to open the Desktop GUI.
+
+### Linux / macOS Terminal One-Liner & Headless CLI / TUI (`glyph-cli`)
 
 Install, update, and run Glyph completely from the terminal without downloading installers in a browser:
 
@@ -88,20 +94,22 @@ curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/inst
 curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash -s -- --appimage
 ```
 
-Common terminal commands once `glyph` is on your `PATH`:
+Common terminal commands (`glyph-cli` works on all OSes; `install.sh` also links `glyph` on Linux/macOS):
 
 ```bash
-glyph                                  # Launch interactive Ratatui TUI (servers, live stats, Docker)
-glyph ls                               # List saved Vault hosts
-glyph connect myserver                 # Interactive SSH (supports ProxyJump & built-in ZeroTier)
-glyph exec myserver -- uptime -p       # Run a remote command
-glyph sftp myserver put app.tgz /tmp/  # SFTP upload/download/ls/cat/mkdir/rm
-glyph tunnel myserver -L 8080:127.0.0.1:80 -D 1080
-glyph docker myserver ps               # Inspect & control Docker/Podman/Compose
-glyph stats myserver --watch           # Live CPU/RAM/Disk/Net/GPU dashboard
-glyph desktop install                  # Install/update Desktop GUI from CLI later
-glyph update                           # In-place SHA-256 verified self-update
-glyph uninstall --all                  # Cleanly uninstall binaries (keeps Vault unless --purge-data)
+glyph-cli                              # Launch interactive Ratatui TUI (press 'g' inside to open Desktop GUI)
+glyph-cli gui                          # Launch the full Glyph Desktop GUI window
+glyph-cli mode gui                     # Set default launch mode (`gui` default, or `tui`)
+glyph-cli ls                           # List saved Vault hosts
+glyph-cli connect myserver             # Interactive SSH (supports ProxyJump & built-in ZeroTier)
+glyph-cli exec myserver -- uptime -p   # Run a remote command
+glyph-cli sftp myserver put a.tgz /tmp # SFTP upload/download/ls/cat/mkdir/rm
+glyph-cli tunnel myserver -L 8080:127.0.0.1:80 -D 1080
+glyph-cli docker myserver ps           # Inspect & control Docker/Podman/Compose
+glyph-cli stats myserver --watch       # Live CPU/RAM/Disk/Net/GPU dashboard
+glyph-cli desktop install              # Install/update Desktop GUI from CLI later
+glyph-cli update                       # In-place SHA-256 verified self-update
+glyph-cli uninstall --all              # Cleanly uninstall binaries (keeps Vault unless --purge-data)
 ```
 
 > **Built-In In-App Auto-Updater:** Glyph checks GitHub Releases on startup and in **Settings → Updates**, displays release notes with streaming download progress, verifies binaries against `SHA256SUMS.txt`, and supports one-click **Restart & Install**. Existing **Glyph v2.7.6 (Electron)** users also receive an automatic upgrade prompt via `latest.yml` / `latest-mac.yml` / `latest-linux.yml`.
@@ -170,7 +178,7 @@ Glyph/
     ├── glyph-vnc/            # Pure-Rust RFB 3.8 client & Iced VNC viewport
     ├── glyph-api/            # Axum loopback REST API (127.0.0.1:15354) + UI event bus
     ├── glyph-mcp/            # Standalone stdio JSON-RPC 2.0 MCP server (auto-launches GUI)
-    ├── glyph-cli/            # Headless terminal CLI & Ratatui TUI (`glyph`, zero GUI deps)
+    ├── glyph-cli/            # Headless terminal CLI & Ratatui TUI (`glyph-cli`, zero GUI deps)
     └── glyph-desktop/        # Cross-platform Iced multi-window app, tray, palette & modals
 ```
 
@@ -199,7 +207,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 # Run all unit tests + loopback SSH/SFTP, VNC-over-SSH, REST API & MCP E2E suites
 cargo test --workspace
 
-# Build optimized release binaries (glyph-desktop + glyph-mcp)
+# Build optimized release binaries (glyph-desktop + glyph-cli + glyph-mcp)
 cargo build --workspace --release
 ```
 

@@ -11,6 +11,7 @@ use glyph_core::containers::{ContainerAction, ContainerSummary};
 use glyph_core::models::{AuthMethod, ServerSummary, TelemetrySnapshot};
 use glyph_core::ssh::SshSession;
 use glyph_core::telemetry::{TelemetryTracker, GLYPH_STAT_CMD};
+use glyph_core::ui_prefs::{read_ui_launch_mode, spawn_desktop_gui, write_ui_launch_mode, UiLaunchMode};
 use glyph_core::updater::{fetch_latest_release, is_newer_version};
 use glyph_core::zerotier;
 use ratatui::backend::CrosstermBackend;
@@ -136,7 +137,7 @@ impl AppState {
             search_query: String::new(),
             pane: RightPane::Details,
             zt_node_id: zerotier::local_node_id_if_known(),
-            status_msg: "Ready — press Enter to open SSH, s for Stats, d for Docker.".to_string(),
+            status_msg: "Ready — Enter:SSH, s:Stats, d:Docker, g:Open Desktop GUI.".to_string(),
             update_banner: None,
             active_server_id: None,
             active_session: None,
@@ -453,6 +454,31 @@ fn handle_key(app: &mut AppState, kev: KeyEvent, bg_tx: &mpsc::UnboundedSender<B
         }
         KeyCode::Char('l') if app.pane == RightPane::Containers => {
             trigger_docker_logs(app, bg_tx);
+        }
+        KeyCode::Char('g') => match spawn_desktop_gui() {
+            Ok(path) => {
+                app.status_msg = format!(
+                    "Launched Desktop GUI ({}) — press q to close TUI or keep both open.",
+                    path.display()
+                );
+            }
+            Err(e) => {
+                app.status_msg = format!("Desktop GUI: {e}");
+            }
+        },
+        KeyCode::Char('G') => {
+            let next = match read_ui_launch_mode() {
+                UiLaunchMode::DesktopGui => UiLaunchMode::TerminalTui,
+                UiLaunchMode::TerminalTui => UiLaunchMode::DesktopGui,
+            };
+            match write_ui_launch_mode(next) {
+                Ok(_) => {
+                    app.status_msg = format!("Default launch mode set to: {}", next.label());
+                }
+                Err(e) => {
+                    app.status_msg = format!("Failed saving launch mode: {e}");
+                }
+            }
         }
         KeyCode::Char('u') => {
             app.status_msg = "Checking GitHub Releases for updates...".to_string();
@@ -933,7 +959,7 @@ fn draw_details_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &AppSt
         kv_line("Saved Tunnels", &tunnel_count),
         Line::from(""),
         Line::from(Span::styled(
-            "  Actions: [Enter] Open SSH Shell   [s] Live Telemetry   [d] Docker Containers",
+            "  Actions: [Enter] Open SSH   [s] Telemetry   [d] Docker   [g] Open Desktop GUI",
             Style::default().fg(BRAND_INDIGO).add_modifier(Modifier::BOLD),
         )),
     ];
@@ -1104,7 +1130,7 @@ fn draw_containers_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &mu
 fn draw_footer(f: &mut Frame, area: Rect, app: &AppState) {
     let text = Line::from(vec![
         Span::styled(
-            " Enter:SSH  /:Search  s:Stats  d:Docker  i:Info  u:Update  q:Quit ",
+            " Enter:SSH  /:Search  s:Stats  d:Docker  g:Desktop GUI  u:Update  q:Quit ",
             Style::default().fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD),
         ),
         Span::styled(" | ", Style::default().fg(BORDER_DIM)),

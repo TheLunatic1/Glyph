@@ -130,9 +130,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
           Copy-Item target/release/glyph-desktop.exe "dist/Glyph-$tag-windows-x64.exe"
+          Copy-Item target/release/glyph-cli.exe "dist/Glyph-$tag-windows-x64-cli.exe"
           Copy-Item target/release/glyph-desktop.exe dist/stage/Glyph.exe
+          Copy-Item target/release/glyph-cli.exe dist/stage/glyph-cli.exe
           Copy-Item target/release/glyph-mcp.exe dist/stage/glyph-mcp.exe
-          Copy-Item target/release/glyph.exe dist/stage/glyph.exe
+          if ((Get-Item dist/stage/Glyph.exe).Length -le (Get-Item dist/stage/glyph-cli.exe).Length) {
+            throw "Desktop vs CLI binary sanity check failed in dist/stage"
+          }
           Compress-Archive -Path dist/stage/* -DestinationPath "dist/Glyph-$tag-windows-x64.zip" -Force
 
           $makensis = (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
@@ -152,7 +156,7 @@ jobs:
             --primary "dist/Glyph-Setup-$ver.exe" `
             --notes RELEASE_NOTES.md `
             --sha256-out dist/sha256-windows.txt `
-            --sha256-files "dist/Glyph-Setup-$ver.exe" "dist/Glyph-$tag-windows-x64.exe" "dist/Glyph-$tag-windows-x64.zip"
+            --sha256-files "dist/Glyph-Setup-$ver.exe" "dist/Glyph-$tag-windows-x64.exe" "dist/Glyph-$tag-windows-x64-cli.exe" "dist/Glyph-$tag-windows-x64.zip"
 
       - name: Build & Package macOS Universal (.app + .dmg + .zip + Metadata)
         if: matrix.os == 'macos-latest'
@@ -202,12 +206,15 @@ jobs:
             target/x86_64-apple-darwin/release/glyph-mcp \
             -output "dist/Glyph.app/Contents/MacOS/glyph-mcp"
           lipo -create \
-            target/aarch64-apple-darwin/release/glyph \
-            target/x86_64-apple-darwin/release/glyph \
-            -output "dist/Glyph.app/Contents/MacOS/glyph"
-          chmod +x "dist/Glyph.app/Contents/MacOS/Glyph" "dist/Glyph.app/Contents/MacOS/glyph-mcp" "dist/Glyph.app/Contents/MacOS/glyph"
+            target/aarch64-apple-darwin/release/glyph-cli \
+            target/x86_64-apple-darwin/release/glyph-cli \
+            -output "dist/Glyph.app/Contents/MacOS/glyph-cli"
+          chmod +x "dist/Glyph.app/Contents/MacOS/Glyph" "dist/Glyph.app/Contents/MacOS/glyph-mcp" "dist/Glyph.app/Contents/MacOS/glyph-cli"
+          GUI_SZ=$(stat -f%z "dist/Glyph.app/Contents/MacOS/Glyph")
+          CLI_SZ=$(stat -f%z "dist/Glyph.app/Contents/MacOS/glyph-cli")
+          test "$GUI_SZ" -gt "$CLI_SZ"
           mkdir -p dist/cli-macos
-          cp "dist/Glyph.app/Contents/MacOS/glyph" dist/cli-macos/glyph
+          cp "dist/Glyph.app/Contents/MacOS/glyph-cli" dist/cli-macos/glyph-cli
           tar -czf "dist/Glyph-$TAG-macos-universal-cli.tar.gz" -C dist/cli-macos .
           cp assets/logo.png "dist/Glyph.app/Contents/Resources/logo.png"
           cp scripts/legacy-mcp-shim.cjs "dist/Glyph.app/Contents/Resources/mcp.js"
@@ -280,14 +287,14 @@ jobs:
           GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-linux/lib/libzt.so cargo test -p glyph-core embedded_libzt_loads_and_generates_offline_identity
           GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-linux/lib/libzt.so cargo build --workspace --release
           mkdir -p dist/tarball dist/cli-tarball dist/AppDir/usr/bin
-          cp target/release/glyph-desktop target/release/glyph-mcp target/release/glyph assets/logo.png dist/tarball/
+          cp target/release/glyph-desktop target/release/glyph-mcp target/release/glyph-cli assets/logo.png dist/tarball/
           tar -czf "dist/Glyph-$TAG-linux-x64.tar.gz" -C dist/tarball .
-          cp target/release/glyph dist/cli-tarball/glyph
+          cp target/release/glyph-cli dist/cli-tarball/glyph-cli
           tar -czf "dist/Glyph-$TAG-linux-x64-cli.tar.gz" -C dist/cli-tarball .
 
           cp target/release/glyph-desktop dist/AppDir/usr/bin/glyph-desktop
           cp target/release/glyph-mcp dist/AppDir/usr/bin/glyph-mcp
-          cp target/release/glyph dist/AppDir/usr/bin/glyph
+          cp target/release/glyph-cli dist/AppDir/usr/bin/glyph-cli
           cp assets/logo.png dist/AppDir/glyph.png
           printf '%s\n' \
             '[Desktop Entry]' \

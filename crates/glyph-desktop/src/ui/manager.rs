@@ -261,6 +261,7 @@ pub enum ManagerMsg {
     FocusActiveServer(String),
 
     OpenLocalTerminal,
+    OpenTerminalTui,
     OpenSerialConsole,
     OpenTelnetConsole,
 
@@ -546,6 +547,18 @@ pub fn view<'a>(
         .width(Length::Fill)
         .style(secondary_button)
         .on_press(ManagerMsg::OpenLocalTerminal),
+        button(
+            row![
+                icons::terminal(14.0, BRAND_400),
+                text("Terminal UI (TUI)").size(12).color(TEXT_LIGHT),
+            ]
+            .spacing(8)
+            .align_y(alignment::Vertical::Center),
+        )
+        .padding([7, 10])
+        .width(Length::Fill)
+        .style(secondary_button)
+        .on_press(ManagerMsg::OpenTerminalTui),
         button(
             row![
                 icons::cable(14.0, BRAND_400),

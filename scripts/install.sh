@@ -17,9 +17,9 @@ Usage:
   curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash -s -- [OPTIONS]
 
 Options:
-  --cli              Install headless terminal CLI & TUI (`glyph`) only (default, zero GUI deps)
-  --desktop          Install Desktop GUI (`glyph-desktop`), MCP server (`glyph-mcp`), and CLI (`glyph`)
-  --appimage         On Linux, install `Glyph.AppImage` + desktop launcher alongside `glyph` CLI
+  --cli              Install headless terminal CLI & TUI (`glyph-cli` / `glyph`) only (default, zero GUI deps)
+  --desktop          Install Desktop GUI (`glyph-desktop`), MCP server (`glyph-mcp`), and CLI (`glyph-cli`)
+  --appimage         On Linux, install `Glyph.AppImage` + desktop launcher alongside `glyph-cli`
   --all              Same as `--desktop`
   --version <tag>    Install a specific release tag (e.g. v3.0.3) instead of latest
   --dir <path>       Target install directory (default: ~/.local/bin)
@@ -189,8 +189,8 @@ ensure_path_configured() {
 
 do_uninstall() {
   local removed=0
-  for bin in glyph glyph-desktop glyph-mcp Glyph.AppImage; do
-    if [ -e "$INSTALL_DIR/$bin" ]; then
+  for bin in glyph-cli glyph glyph-desktop glyph-mcp Glyph.AppImage; do
+    if [ -e "$INSTALL_DIR/$bin" ] || [ -L "$INSTALL_DIR/$bin" ]; then
       rm -f "$INSTALL_DIR/$bin"
       log "Removed $INSTALL_DIR/$bin"
       removed=1
@@ -273,7 +273,7 @@ install_tar_binary() {
   local stage="$TMPDIR/stage-$asset"
   mkdir -p "$stage"
   tar -xzf "$archive" -C "$stage"
-  for bin in glyph glyph-desktop glyph-mcp; do
+  for bin in glyph-cli glyph-desktop glyph-mcp; do
     local found=""
     found="$(find "$stage" -type f -name "$bin" | head -n 1 || true)"
     if [ -n "$found" ]; then
@@ -282,6 +282,10 @@ install_tar_binary() {
       log "Installed $INSTALL_DIR/$bin"
     fi
   done
+  if [ -x "$INSTALL_DIR/glyph-cli" ] && { [ ! -e "$INSTALL_DIR/Glyph" ] || [ -L "$INSTALL_DIR/glyph" ]; }; then
+    ln -sf "$INSTALL_DIR/glyph-cli" "$INSTALL_DIR/glyph"
+    log "Linked $INSTALL_DIR/glyph -> $INSTALL_DIR/glyph-cli"
+  fi
   local logo=""
   logo="$(find "$stage" -type f -name "logo.png" | head -n 1 || true)"
   if [ "$OS" = "linux" ] && [ -x "$INSTALL_DIR/glyph-desktop" ]; then
@@ -335,9 +339,10 @@ elif [ "$OS" = "macos" ]; then
         ditto "$APP_SRC" "$APP_DST"
         xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
         log "Installed $APP_DST"
-        if [ -x "$APP_DST/Contents/MacOS/glyph" ]; then
-          ln -sf "$APP_DST/Contents/MacOS/glyph" "$INSTALL_DIR/glyph"
-          log "Linked $INSTALL_DIR/glyph -> $APP_DST/Contents/MacOS/glyph"
+        if [ -x "$APP_DST/Contents/MacOS/glyph-cli" ]; then
+          ln -sf "$APP_DST/Contents/MacOS/glyph-cli" "$INSTALL_DIR/glyph-cli"
+          ln -sf "$APP_DST/Contents/MacOS/glyph-cli" "$INSTALL_DIR/glyph"
+          log "Linked $INSTALL_DIR/glyph-cli (and glyph) -> $APP_DST/Contents/MacOS/glyph-cli"
         fi
       else
         fail "/Applications is not writable; re-run with CLI mode or install with sufficient permissions."
@@ -347,4 +352,4 @@ elif [ "$OS" = "macos" ]; then
 fi
 
 ensure_path_configured
-log "Done! Launch interactive TUI with \`glyph\`, check commands with \`glyph --help\`, or update anytime with \`glyph update\`."
+log "Done! Launch Desktop GUI anytime with \`glyph-cli gui\`, interactive TUI with \`glyph-cli\` (or \`glyph\`), or update with \`glyph-cli update\`."

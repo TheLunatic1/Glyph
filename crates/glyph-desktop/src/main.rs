@@ -57,6 +57,24 @@ fn main() -> anyhow::Result<()> {
         prev_hook(info);
     }));
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let force_gui = args.iter().any(|a| a == "--gui")
+        || std::env::var("GLYPH_MCP_AUTOLAUNCH").as_deref() == Ok("1");
+    let force_tui = args.iter().any(|a| a == "--tui");
+
+    if force_tui {
+        glyph_core::ui_prefs::spawn_terminal_tui()?;
+        return Ok(());
+    }
+
+    if !force_gui
+        && glyph_core::ui_prefs::read_ui_launch_mode()
+            == glyph_core::ui_prefs::UiLaunchMode::TerminalTui
+        && glyph_core::ui_prefs::spawn_terminal_tui().is_ok()
+    {
+        return Ok(());
+    }
+
     let lock_id = single_instance_id();
     let _instance = match SingleInstance::new(&lock_id) {
         Ok(inst) => {

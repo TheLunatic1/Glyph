@@ -5,6 +5,10 @@ use glyph_core::mcp_config::{
     auto_install_mcp_client, detect_client_status, resolve_mcp_binary_path, scan_mcp_clients,
     McpClientId, McpClientStatus,
 };
+use glyph_core::ui_prefs::{
+    default_install_bin_dir, read_ui_launch_mode, resolve_desktop_binary_path, spawn_desktop_gui,
+    write_ui_launch_mode, UiLaunchMode,
+};
 use glyph_core::updater::{
     download_named_release_asset, fetch_latest_release, is_newer_version, select_cli_update_asset,
     select_desktop_update_asset_for, ReleaseAsset, ReleaseInfo, UpdateInstallKind,
@@ -20,47 +24,11 @@ pub const GLYPH_REPO: &str = "TheLunatic1/Glyph";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn default_bin_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("GLYPH_INSTALL_DIR") {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    if cfg!(windows) {
-        if let Some(base) = BaseDirs::new() {
-            return base.data_local_dir().join("Programs").join("Glyph");
-        }
-    } else if let Some(base) = BaseDirs::new() {
-        return base.home_dir().join(".local").join("bin");
-    }
-    PathBuf::from(".")
+    default_install_bin_dir()
 }
 
 fn find_installed_desktop_path() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if cfg!(windows) {
-                candidates.push(dir.join("Glyph.exe"));
-                candidates.push(dir.join("glyph-desktop.exe"));
-            } else {
-                candidates.push(dir.join("glyph-desktop"));
-                candidates.push(dir.join("Glyph.AppImage"));
-            }
-        }
-    }
-    let bin = default_bin_dir();
-    if cfg!(windows) {
-        candidates.push(bin.join("Glyph.exe"));
-        candidates.push(bin.join("glyph-desktop.exe"));
-    } else {
-        candidates.push(bin.join("glyph-desktop"));
-        candidates.push(bin.join("Glyph.AppImage"));
-    }
-    #[cfg(target_os = "macos")]
-    candidates.push(PathBuf::from("/Applications/Glyph.app/Contents/MacOS/Glyph"));
-
-    candidates.into_iter().find(|p| p.is_file())
+    resolve_desktop_binary_path()
 }
 
 fn temp_update_dir() -> PathBuf {
@@ -201,7 +169,7 @@ fn extract_windows_zip_bins(zip_path: &Path, stage_dir: &Path) -> Result<Vec<Pat
         bail!("PowerShell Expand-Archive exited with {}", status);
     }
     let mut found = Vec::new();
-    for name in ["glyph.exe", "Glyph.exe", "glyph-mcp.exe"] {
+    for name in ["glyph-cli.exe", "Glyph.exe", "glyph-mcp.exe"] {
         let cand = stage_dir.join(name);
         if cand.is_file() {
             found.push(cand);
@@ -252,14 +220,21 @@ fn extract_archive_binaries(
 }
 
 pub fn cmd_version() -> Result<()> {
-    println!("glyph {APP_VERSION} ({}/{})", std::env::consts::OS, std::env::consts::ARCH);
+    println!(
+        "glyph-cli {APP_VERSION} ({}/{})",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
     if let Ok(exe) = std::env::current_exe() {
         println!("  CLI binary:     {}", exe.display());
     }
     match find_installed_desktop_path() {
         Some(p) => println!("  Desktop binary: {}", p.display()),
-        None => println!("  Desktop binary: Not installed (run `glyph desktop install` to add GUI)"),
+        None => println!(
+            "  Desktop binary: Not installed (run `glyph-cli desktop install` to add GUI)"
+        ),
     }
+    println!("  Default launch: {}", read_ui_launch_mode().label());
     if let Some(nid) = zerotier::local_node_id_if_known() {
         println!("  ZeroTier Node:  {nid}");
     }
@@ -326,22 +301,40 @@ pub async fn cmd_update(
                 std::env::consts::OS
             )
         })?;
-        let cli_kind = if cli_asset.name.ends_with(".zip") {
+        let cli_kind = if cli_asset.name.ends_with(".exe") {
+            UpdateInstallKind::WindowsStandalone
+        } else if cli_asset.name.ends_with(".zip") {
             UpdateInstallKind::WindowsZipBundle
         } else {
             UpdateInstallKind::LinuxTarball
         };
         let dl = download_asset_with_tty_progress(&release, &cli_asset, cli_kind, &tmp_dir).await?;
-        let cli_bin_name = if cfg!(windows) { "glyph.exe" } else { "glyph" };
-        let files = extract_archive_binaries(&dl.file_path, &stage_dir, &[cli_bin_name])?;
-        let new_cli = files
-            .iter()
-            .find(|p| p.file_name().and_then(|s| s.to_str()) == Some(cli_bin_name))
-            .ok_or_else(|| anyhow!("Archive {} did not contain `{cli_bin_name}`", dl.asset_name))?;
+        let cli_bin_name = if cfg!(windows) {
+            "glyph-cli.exe"
+        } else {
+            "glyph-cli"
+        };
+        let new_cli = if cli_asset.name.ends_with(".exe") {
+            dl.file_path.clone()
+        } else {
+            let files =
+                extract_archive_binaries(&dl.file_path, &stage_dir, &[cli_bin_name, "glyph"])?;
+            files
+                .iter()
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n == cli_bin_name || n == "glyph")
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    anyhow!("Archive {} did not contain `{cli_bin_name}`", dl.asset_name)
+                })?
+        };
 
         let target_cli = std::env::current_exe()
             .unwrap_or_else(|_| default_bin_dir().join(cli_bin_name));
-        install_binary_atomic(new_cli, &target_cli)?;
+        install_binary_atomic(&new_cli, &target_cli)?;
         println!("Updated `{cli_bin_name}` at {}", target_cli.display());
 
         if should_update_desktop {
@@ -392,7 +385,7 @@ async fn install_desktop_from_release(
                 let extracted = extract_archive_binaries(
                     &dl.file_path,
                     &desktop_stage,
-                    &["glyph-desktop", "glyph-mcp", "glyph", "logo.png"],
+                    &["glyph-desktop", "glyph-mcp", "glyph-cli", "logo.png"],
                 )?;
                 let desktop_bin = extracted
                     .iter()
@@ -420,8 +413,11 @@ async fn install_desktop_from_release(
         }
         "windows" => {
             let desktop_stage = tmp_dir.join("desktop_stage");
-            let extracted =
-                extract_archive_binaries(&dl.file_path, &desktop_stage, &["Glyph.exe", "glyph-mcp.exe"])?;
+            let extracted = extract_archive_binaries(
+                &dl.file_path,
+                &desktop_stage,
+                &["Glyph.exe", "glyph-mcp.exe", "glyph-cli.exe"],
+            )?;
             for item in extracted {
                 if let Some(name) = item.file_name().and_then(|s| s.to_str()) {
                     let dst = bin_dir.join(name);
@@ -484,16 +480,33 @@ pub async fn cmd_desktop_install(appimage: bool) -> Result<()> {
 }
 
 pub fn cmd_desktop_launch() -> Result<()> {
-    let Some(path) = find_installed_desktop_path() else {
-        bail!("Glyph Desktop is not installed yet. Run `glyph desktop install` to install it from the terminal.");
+    let path = spawn_desktop_gui()?;
+    println!("Launched Glyph Desktop GUI: {}", path.display());
+    Ok(())
+}
+
+pub fn cmd_mode(target: Option<String>) -> Result<()> {
+    let Some(raw) = target else {
+        let cur = read_ui_launch_mode();
+        println!("Current default Glyph launch mode: {}", cur.label());
+        println!("  Set Desktop GUI as default: glyph-cli mode gui");
+        println!("  Set Terminal TUI as default: glyph-cli mode tui");
+        println!("  Open Desktop GUI right now:  glyph-cli gui");
+        return Ok(());
     };
-    println!("Launching {}...", path.display());
-    std::process::Command::new(&path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .with_context(|| format!("Failed launching {}", path.display()))?;
+
+    let mode = match raw.trim().to_ascii_lowercase().as_str() {
+        "gui" | "desktop" | "ui" => UiLaunchMode::DesktopGui,
+        "tui" | "cli" | "terminal" => UiLaunchMode::TerminalTui,
+        other => bail!("Unknown mode \"{other}\". Choose `gui` (Desktop GUI) or `tui` (Terminal TUI)."),
+    };
+
+    let path = write_ui_launch_mode(mode)?;
+    println!(
+        "Saved default Glyph launch mode: {} ({})",
+        mode.label(),
+        path.display()
+    );
     Ok(())
 }
 
@@ -543,8 +556,11 @@ pub fn cmd_uninstall(desktop: bool, all: bool, yes: bool, purge_data: bool) -> R
     }
 
     if remove_cli {
-        let cli_name = if cfg!(windows) { "glyph.exe" } else { "glyph" };
-        let mut cli_targets = vec![bin_dir.join(cli_name)];
+        let mut cli_targets = if cfg!(windows) {
+            vec![bin_dir.join("glyph-cli.exe")]
+        } else {
+            vec![bin_dir.join("glyph-cli"), bin_dir.join("glyph")]
+        };
         if let Ok(exe) = std::env::current_exe() {
             if !cli_targets.contains(&exe) {
                 cli_targets.push(exe);

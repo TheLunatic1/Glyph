@@ -17,6 +17,7 @@ use glyph_core::models::{
     HighlightRule, KnownHostEntry, ServerEntry, ServerSummary, SshKeyAlgorithm, SshKeySummary,
     SyncBackend,
 };
+use glyph_core::ui_prefs::{read_ui_launch_mode, resolve_cli_binary_path, UiLaunchMode};
 use glyph_core::updater::{is_newer_version, select_desktop_update_asset, UpdateInstallKind};
 use iced::widget::{
     button, checkbox, column, container, image, mouse_area, pick_list, row, scrollable, space,
@@ -175,6 +176,7 @@ pub struct ConnectingModalState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
+    Interface,
     AiAgents,
     Security,
     Sync,
@@ -224,6 +226,12 @@ pub struct SettingsModalState {
     pub sync_busy: bool,
     pub sync_status: Option<String>,
     pub sync_error: Option<String>,
+
+    // Interface & Launch Mode (Interface tab)
+    pub ui_launch_mode: UiLaunchMode,
+    pub cli_bin_path: Option<String>,
+    pub ui_mode_status: Option<String>,
+    pub ui_mode_error: Option<String>,
 }
 
 impl SettingsModalState {
@@ -234,7 +242,7 @@ impl SettingsModalState {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "~/.glyph/mcp_token".to_string());
         Self {
-            active_tab: SettingsTab::AiAgents,
+            active_tab: SettingsTab::Interface,
             encryption_available,
             data_dir,
             api_port,
@@ -270,6 +278,10 @@ impl SettingsModalState {
             sync_busy: false,
             sync_status: None,
             sync_error: None,
+            ui_launch_mode: read_ui_launch_mode(),
+            cli_bin_path: resolve_cli_binary_path().map(|p| p.display().to_string()),
+            ui_mode_status: None,
+            ui_mode_error: None,
         }
     }
 }
@@ -424,6 +436,8 @@ pub enum ModalMsg {
 
     // Settings
     SelectSettingsTab(SettingsTab),
+    SetUiLaunchMode(UiLaunchMode),
+    LaunchTerminalTuiNow,
     RemoveKnownHost(String),
     RefreshMcpClients,
     AutoInstallMcp(McpClientId),
@@ -1716,6 +1730,11 @@ fn view_settings<'a>(
     let sidebar = container(
         column![
             nav_btn(
+                SettingsTab::Interface,
+                "Interface & Mode",
+                icons::monitor(15.0, BRAND_400).into(),
+            ),
+            nav_btn(
                 SettingsTab::AiAgents,
                 "AI Agents (MCP)",
                 icons::sparkles(15.0, BRAND_400).into(),
@@ -1758,6 +1777,7 @@ fn view_settings<'a>(
     });
 
     let right_pane: Element<'a, ModalMsg> = match st.active_tab {
+        SettingsTab::Interface => view_settings_interface(st),
         SettingsTab::AiAgents => view_settings_mcp(st),
         SettingsTab::Security => view_settings_security(st, known_hosts),
         SettingsTab::Sync => view_settings_sync(st),
@@ -1793,6 +1813,154 @@ fn view_settings<'a>(
         .padding(24)
         .style(modal_card)
         .into()
+}
+
+fn view_settings_interface<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
+    let mode_card = |mode: UiLaunchMode, title: &'static str, desc: &'static str| -> Element<'a, ModalMsg> {
+        let selected = st.ui_launch_mode == mode;
+        let badge_txt = if selected { "Active Default" } else { "Select" };
+        let badge_col = if selected { GREEN_400 } else { TEXT_LIGHT };
+        let badge_bg = if selected {
+            rgba(GREEN_500, 0.16)
+        } else {
+            rgba(DARK_600, 0.45)
+        };
+
+        button(
+            column![
+                row![
+                    if mode == UiLaunchMode::DesktopGui {
+                        icons::monitor(16.0, BRAND_400)
+                    } else {
+                        icons::terminal(16.0, BRAND_400)
+                    },
+                    text(title)
+                        .size(14)
+                        .font(FONT_UI_BOLD)
+                        .color(TEXT_PRIMARY),
+                    space().width(Length::Fill),
+                    container(
+                        text(badge_txt)
+                            .size(10)
+                            .font(FONT_MONO_BOLD)
+                            .color(badge_col),
+                    )
+                    .padding([3, 8])
+                    .style(pill_badge(badge_bg, rgba(badge_col, 0.35), badge_col)),
+                ]
+                .spacing(8)
+                .align_y(alignment::Vertical::Center),
+                text(desc).size(11).color(TEXT_SECONDARY),
+            ]
+            .spacing(6),
+        )
+        .width(Length::Fill)
+        .padding(14)
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered);
+            button::Style {
+                background: Some(Background::Color(if selected {
+                    rgba(BRAND_500, 0.12)
+                } else if hovered {
+                    DARK_700
+                } else {
+                    DARK_800
+                })),
+                border: Border {
+                    color: if selected {
+                        BRAND_400
+                    } else if hovered {
+                        DARK_600
+                    } else {
+                        DARK_700
+                    },
+                    width: if selected { 1.5 } else { 1.0 },
+                    radius: 10.0.into(),
+                },
+                snap: true,
+                ..Default::default()
+            }
+        })
+        .on_press(ModalMsg::SetUiLaunchMode(mode))
+        .into()
+    };
+
+    let cli_info = st
+        .cli_bin_path
+        .as_deref()
+        .map(|p| format!("CLI / TUI Binary: {p}"))
+        .unwrap_or_else(|| "CLI / TUI Binary: glyph-cli (not detected next to Desktop binary)".to_string());
+
+    let mut col = column![
+        column![
+            text("Interface & Default Launch Mode")
+                .size(15)
+                .font(FONT_UI_BOLD)
+                .color(TEXT_PRIMARY),
+            text("Choose how Glyph opens by default, or use both side-by-side anytime.")
+                .size(11)
+                .color(TEXT_SECONDARY),
+        ]
+        .spacing(3),
+        mode_card(
+            UiLaunchMode::DesktopGui,
+            "Desktop GUI (Recommended Default)",
+            "Full graphical workspace with server cards, multi-tab GPU terminal, dual-pane SFTP, VNC-over-SSH, tunnels, and live telemetry charts."
+        ),
+        mode_card(
+            UiLaunchMode::TerminalTui,
+            "Terminal TUI (glyph-cli)",
+            "Fast, keyboard-driven terminal interface for SSH shells, live telemetry gauges, and Docker containers. Press 'g' inside the TUI anytime to open the Desktop GUI."
+        ),
+        container(
+            column![
+                row![
+                    column![
+                        text("Open Terminal UI Right Now")
+                            .size(13)
+                            .font(FONT_UI_BOLD)
+                            .color(TEXT_PRIMARY),
+                        text("Launch an interactive Terminal TUI window without changing your default Desktop GUI mode.")
+                            .size(11)
+                            .color(TEXT_SECONDARY),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(
+                        row![
+                            icons::terminal(14.0, Color::WHITE),
+                            text("Launch Terminal TUI")
+                                .size(12)
+                                .font(FONT_UI_SEMIBOLD)
+                                .color(Color::WHITE),
+                        ]
+                        .spacing(7)
+                        .align_y(alignment::Vertical::Center),
+                    )
+                    .padding([8, 14])
+                    .style(brand_button)
+                    .on_press(ModalMsg::LaunchTerminalTuiNow),
+                ]
+                .spacing(12)
+                .align_y(alignment::Vertical::Center),
+                text(cli_info).size(10).font(FONT_MONO).color(TEXT_MUTED),
+            ]
+            .spacing(8),
+        )
+        .width(Length::Fill)
+        .padding(14)
+        .style(dark_card),
+    ]
+    .spacing(10);
+
+    if let Some(msg) = &st.ui_mode_status {
+        col = col.push(success_banner(msg));
+    }
+    if let Some(err) = &st.ui_mode_error {
+        col = col.push(error_banner(err));
+    }
+
+    col.into()
 }
 
 fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {

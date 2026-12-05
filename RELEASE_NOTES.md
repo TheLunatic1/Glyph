@@ -1,21 +1,26 @@
-## v3.0.3 — Linux Terminal Installer & Headless CLI / Interactive TUI (`glyph`)
+## v3.0.3 — Desktop GUI + Optional Terminal CLI / Interactive TUI (`glyph-cli`) & Linux Terminal Installer
 
-> **Install or upgrade directly from any Linux (or macOS) terminal** with zero GUI dependencies (`--cli`, default) or install the full Desktop + MCP suite (`--desktop` / `--appimage`):
+> **Desktop GUI remains the default experience** (`Glyph.exe` / `Glyph.app` / `glyph-desktop`), now paired with a standalone **Terminal CLI & TUI (`glyph-cli`)** so you can freely use the GUI, the Terminal TUI, or both side-by-side!
+>
+> **Linux / macOS Terminal One-Liner** (`--cli` headless default, or `--desktop` / `--appimage` for full GUI + MCP + CLI):
 > ```bash
 > curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash
 > ```
 
 ### What's New
-- **Standalone Headless Terminal CLI & Interactive TUI (`glyph`):**
-  - Launch **`glyph`** with no arguments in any terminal (even headless Linux servers over SSH with no X11/Wayland display) to browse saved servers, filter live with `/`, open interactive SSH sessions, inspect **live CPU/RAM/Disk/Net/GPU telemetry (`s`)**, and manage **Docker/Podman containers (`d`)**.
-  - Full direct CLI subcommands for automation & scripting using your encrypted Glyph Vault and built-in **clientless ZeroTier (`libzt`)** engine:
-    - `glyph ls`, `glyph add`, `glyph rm`, `glyph connect <target>`, `glyph exec <target> -- <cmd>`
-    - `glyph stats <target> [-w]`, `glyph sftp <target> ls|get|put|cat|mkdir|rm`
-    - `glyph tunnel <target> -L/-R/-D`, `glyph docker <target> ps|start|stop|restart|logs|inspect|compose`
-    - `glyph import ssh-config|vault`, `glyph export`, `glyph keys`, `glyph known-hosts`, `glyph zerotier`, `glyph mcp status|install`
-- **Terminal-Native Lifecycle (`scripts/install.sh` + `glyph update`):**
-  - `glyph update [--check]` checks GitHub Releases, verifies **SHA-256** against `SHA256SUMS.txt`, and upgrades both `glyph` CLI and any installed Desktop/MCP binaries atomically in-place.
-  - `glyph desktop install [--appimage]`, `glyph desktop launch`, and `glyph uninstall [--desktop|--all]` let you install, launch, update, or remove everything from your terminal without opening a browser.
+- **Seamless Freedom Between Desktop GUI & Terminal TUI:**
+  - **Desktop GUI (`Glyph.exe` / `Glyph.app` / `glyph-desktop`)** opens by default as always, with a new **Terminal UI (TUI)** button in the Quick Launch sidebar, a Command Palette (`Ctrl+K`) launcher, and a **Settings → Interface & Mode** toggle if you ever want to switch your default launch mode between **Desktop GUI** and **Terminal TUI**.
+  - **Windows Start Menu & Installer (`Glyph-Setup-3.0.3.exe`)** installs both **Glyph** (Desktop GUI) and **Glyph Terminal (TUI)** (`glyph-cli.exe`), plus standalone `Glyph-v3.0.3-windows-x64-cli.exe` on GitHub Releases.
+  - Inside the Terminal TUI, press **`g`** anytime (or run `glyph-cli gui`) to launch the Desktop GUI immediately.
+- **Standalone Headless Terminal CLI & Interactive TUI (`glyph-cli`, plus `glyph` link on Linux/macOS):**
+  - Zero X11/Wayland/GTK dependencies — runs cleanly even on headless Linux servers over SSH, sharing your encrypted Glyph Vault and built-in **clientless ZeroTier (`libzt`)** engine:
+    - `glyph-cli ls`, `glyph-cli add`, `glyph-cli rm`, `glyph-cli connect <target>`, `glyph-cli exec <target> -- <cmd>`
+    - `glyph-cli stats <target> [-w]`, `glyph-cli sftp <target> ls|get|put|cat|mkdir|rm`
+    - `glyph-cli tunnel <target> -L/-R/-D`, `glyph-cli docker <target> ps|start|stop|restart|logs|inspect|compose`
+    - `glyph-cli import ssh-config|vault`, `glyph-cli export`, `glyph-cli keys`, `glyph-cli known-hosts`, `glyph-cli zerotier`, `glyph-cli mcp status|install`
+- **Terminal-Native Lifecycle (`scripts/install.sh` + `glyph-cli update`):**
+  - `glyph-cli update [--check]` verifies **SHA-256** against `SHA256SUMS.txt` and upgrades `glyph-cli` (plus any installed Desktop/MCP binaries) atomically in-place.
+  - `glyph-cli desktop install [--appimage]`, `glyph-cli gui`, `glyph-cli mode [gui|tui]`, and `glyph-cli uninstall [--desktop|--all]` let you manage everything from either interface.
 
 ---
 

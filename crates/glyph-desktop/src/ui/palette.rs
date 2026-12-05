@@ -14,6 +14,7 @@ pub enum PaletteAction {
     FocusServerWindow(window::Id),
     FilterGroup(Option<String>),
     OpenLocalTerminal,
+    OpenTerminalTui,
     OpenSerial,
     OpenTelnet,
     OpenIdentities,

@@ -2328,6 +2328,25 @@ impl GlyphApp {
             ManagerMsg::OpenLocalTerminal => {
                 self.open_quick_terminal(crate::ui::quick_terminal::QuickProtocol::LocalShell)
             }
+            ManagerMsg::OpenTerminalTui => {
+                match glyph_core::ui_prefs::spawn_terminal_tui() {
+                    Ok(path) => {
+                        self.logger.push(
+                            LogLevel::Success,
+                            "UI",
+                            format!("Launched Terminal UI (TUI): {}", path.display()),
+                        );
+                    }
+                    Err(e) => {
+                        self.logger.push(
+                            LogLevel::Error,
+                            "UI",
+                            format!("Failed launching Terminal UI (TUI): {e}"),
+                        );
+                    }
+                }
+                Task::none()
+            }
             ManagerMsg::OpenSerialConsole => {
                 self.open_quick_terminal(crate::ui::quick_terminal::QuickProtocol::Serial)
             }
@@ -2343,7 +2362,7 @@ impl GlyphApp {
                 Task::none()
             }
             ManagerMsg::OpenSettingsModal => {
-                self.open_settings_modal_tab(crate::ui::modals::SettingsTab::AiAgents);
+                self.open_settings_modal_tab(crate::ui::modals::SettingsTab::Interface);
                 Task::none()
             }
             ManagerMsg::ToggleAddForm => {
@@ -3153,6 +3172,69 @@ impl GlyphApp {
                     st.active_tab = tab;
                     st.mcp_status = None;
                     st.mcp_error = None;
+                    st.ui_mode_status = None;
+                    st.ui_mode_error = None;
+                }
+                Task::none()
+            }
+            ModalMsg::SetUiLaunchMode(mode) => {
+                match glyph_core::ui_prefs::write_ui_launch_mode(mode) {
+                    Ok(_) => {
+                        if let Some(ManagerModal::Settings(st)) = &mut self.modal {
+                            st.ui_launch_mode = mode;
+                            st.ui_mode_error = None;
+                            st.ui_mode_status = Some(format!(
+                                "Default launch interface set to: {}",
+                                mode.label()
+                            ));
+                        }
+                        self.logger.push(
+                            LogLevel::Success,
+                            "UI",
+                            format!("Default launch interface set to {}", mode.label()),
+                        );
+                    }
+                    Err(e) => {
+                        if let Some(ManagerModal::Settings(st)) = &mut self.modal {
+                            st.ui_mode_status = None;
+                            st.ui_mode_error = Some(e.to_string());
+                        }
+                        self.logger.push(
+                            LogLevel::Error,
+                            "UI",
+                            format!("Failed saving default launch mode: {e}"),
+                        );
+                    }
+                }
+                Task::none()
+            }
+            ModalMsg::LaunchTerminalTuiNow => {
+                match glyph_core::ui_prefs::spawn_terminal_tui() {
+                    Ok(path) => {
+                        if let Some(ManagerModal::Settings(st)) = &mut self.modal {
+                            st.ui_mode_error = None;
+                            st.ui_mode_status = Some(format!(
+                                "Opened Terminal TUI window ({})",
+                                path.display()
+                            ));
+                        }
+                        self.logger.push(
+                            LogLevel::Success,
+                            "UI",
+                            format!("Launched Terminal UI (TUI): {}", path.display()),
+                        );
+                    }
+                    Err(e) => {
+                        if let Some(ManagerModal::Settings(st)) = &mut self.modal {
+                            st.ui_mode_status = None;
+                            st.ui_mode_error = Some(e.to_string());
+                        }
+                        self.logger.push(
+                            LogLevel::Error,
+                            "UI",
+                            format!("Failed launching Terminal UI (TUI): {e}"),
+                        );
+                    }
                 }
                 Task::none()
             }

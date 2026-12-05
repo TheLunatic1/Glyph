@@ -11,9 +11,9 @@ use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "glyph",
+    name = "glyph-cli",
     version,
-    about = "Glyph — Pure-Rust SSH, SFTP, ZeroTier, Tunnel, Docker & Telemetry CLI/TUI"
+    about = "Glyph CLI/TUI — Pure-Rust SSH, SFTP, ZeroTier, Tunnel, Docker & Telemetry (companion to Glyph Desktop GUI)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -24,6 +24,14 @@ struct Cli {
 enum Commands {
     /// Launch interactive full-screen terminal UI (default when run with no arguments)
     Tui,
+    /// Launch the full Glyph Desktop GUI window
+    #[command(visible_alias = "ui")]
+    Gui,
+    /// View or change the default Glyph launch mode (`gui` or `tui`)
+    Mode {
+        /// Optional mode to set: `gui` (Desktop UI, default) or `tui` (Terminal UI)
+        mode: Option<String>,
+    },
     /// List saved servers in Glyph Vault
     #[command(visible_alias = "list")]
     Ls {
@@ -362,6 +370,8 @@ async fn main() -> Result<()> {
 
     match cmd {
         Commands::Tui => tui::run().await,
+        Commands::Gui => self_update::cmd_desktop_launch(),
+        Commands::Mode { mode } => self_update::cmd_mode(mode),
         Commands::Ls { json } => vault_ops::cmd_ls(json),
         Commands::Add {
             name,
@@ -546,12 +556,21 @@ mod tests {
             Some(Commands::Update { check: true, .. })
         ));
 
-        let c6 = Cli::try_parse_from(["glyph", "desktop", "install", "--appimage"]).unwrap();
+        let c6 = Cli::try_parse_from(["glyph-cli", "desktop", "install", "--appimage"]).unwrap();
         assert!(matches!(
             c6.command,
             Some(Commands::Desktop {
                 action: DesktopSub::Install { appimage: true }
             })
         ));
+
+        let c7 = Cli::try_parse_from(["glyph-cli", "gui"]).unwrap();
+        assert!(matches!(c7.command, Some(Commands::Gui)));
+
+        let c8 = Cli::try_parse_from(["glyph-cli", "mode", "gui"]).unwrap();
+        match c8.command {
+            Some(Commands::Mode { mode }) => assert_eq!(mode.as_deref(), Some("gui")),
+            other => panic!("Unexpected command: {other:?}"),
+        }
     }
 }

@@ -69,6 +69,9 @@ Section "Install Glyph" SecMain
   nsExec::ExecToStack 'taskkill /F /IM Glyph.exe'
   Pop $0
   Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM glyph-cli.exe'
+  Pop $0
+  Pop $1
   Sleep 700
 
   ; Clean up legacy Electron v2 runtime binaries if upgrading over v2.7.6
@@ -93,6 +96,7 @@ Section "Install Glyph" SecMain
   no_prev_mcp:
 
   File "/oname=Glyph.exe" "..\dist\stage\Glyph.exe"
+  File "/oname=glyph-cli.exe" "..\dist\stage\glyph-cli.exe"
   File "/oname=glyph-mcp.exe" "..\dist\stage\glyph-mcp.exe"
   File "/oname=logo.png" "..\assets\logo.png"
   File "/oname=logo.ico" "..\assets\logo.ico"
@@ -113,6 +117,7 @@ Section "Install Glyph" SecMain
 
   CreateDirectory "$SMPROGRAMS\Glyph"
   CreateShortcut "$SMPROGRAMS\Glyph\Glyph.lnk" "$INSTDIR\Glyph.exe" "" "$INSTDIR\Glyph.exe" 0
+  CreateShortcut "$SMPROGRAMS\Glyph\Glyph Terminal (TUI).lnk" "$INSTDIR\glyph-cli.exe" "tui" "$INSTDIR\Glyph.exe" 0
   CreateShortcut "$SMPROGRAMS\Glyph\Uninstall Glyph.lnk" "$INSTDIR\Uninstall Glyph.exe" "" "$INSTDIR\Uninstall Glyph.exe" 0
   CreateShortcut "$DESKTOP\Glyph.lnk" "$INSTDIR\Glyph.exe" "" "$INSTDIR\Glyph.exe" 0
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
@@ -131,9 +136,14 @@ Section "Uninstall"
   nsExec::ExecToStack 'taskkill /F /IM Glyph.exe'
   Pop $0
   Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM glyph-cli.exe'
+  Pop $0
+  Pop $1
   Sleep 400
 
   Delete "$INSTDIR\Glyph.exe"
+  Delete "$INSTDIR\glyph-cli.exe"
+  Delete "$INSTDIR\glyph-cli.exe.old*"
   Delete "$INSTDIR\glyph-mcp.exe"
   Delete "$INSTDIR\glyph-mcp.exe.old*"
   Delete "$INSTDIR\logo.png"
@@ -145,6 +155,7 @@ Section "Uninstall"
 
   Delete "$DESKTOP\Glyph.lnk"
   Delete "$SMPROGRAMS\Glyph\Glyph.lnk"
+  Delete "$SMPROGRAMS\Glyph\Glyph Terminal (TUI).lnk"
   Delete "$SMPROGRAMS\Glyph\Uninstall Glyph.lnk"
   RMDir "$SMPROGRAMS\Glyph"
 

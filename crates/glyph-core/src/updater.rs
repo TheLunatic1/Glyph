@@ -255,7 +255,8 @@ pub fn select_desktop_update_asset_for(
     match os {
         "windows" => {
             let is_installer = |n: &str| n.starts_with("Glyph-Setup-") && n.ends_with(".exe");
-            let is_standalone = |n: &str| n.ends_with("-windows-x64.exe");
+            let is_standalone =
+                |n: &str| n.ends_with("-windows-x64.exe") && !n.ends_with("-cli.exe");
             let is_zip = |n: &str| n.ends_with("-windows-x64.zip");
 
             if win_is_installed {
@@ -347,7 +348,8 @@ pub fn select_cli_update_asset_for(assets: &[ReleaseAsset], os: &str) -> Option<
             .or_else(|| find_asset(assets, |n| n.ends_with("-linux-x64.tar.gz"))),
         "macos" => find_asset(assets, |n| n.ends_with("-macos-universal-cli.tar.gz"))
             .or_else(|| find_asset(assets, |n| n.ends_with("-macos-universal.zip"))),
-        "windows" => find_asset(assets, |n| n.ends_with("-windows-x64.zip")),
+        "windows" => find_asset(assets, |n| n.ends_with("-windows-x64-cli.exe"))
+            .or_else(|| find_asset(assets, |n| n.ends_with("-windows-x64.zip"))),
         _ => None,
     }
 }
@@ -699,6 +701,16 @@ try {
         try { Move-Item -LiteralPath $targetMcp -Destination $oldMcp -Force } catch {}
         Copy-Item -LiteralPath $newMcp.FullName -Destination $targetMcp -Force -ErrorAction SilentlyContinue
       }
+      $targetCli = Join-Path $targetDir 'glyph-cli.exe'
+      $newCli = Get-ChildItem -LiteralPath $stage -Recurse -Filter 'glyph-cli.exe' | Select-Object -First 1
+      if ($newCli) {
+        $oldCli = "$targetCli.old"
+        Remove-Item -LiteralPath $oldCli -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $targetCli) {
+          try { Move-Item -LiteralPath $targetCli -Destination $oldCli -Force } catch {}
+        }
+        Copy-Item -LiteralPath $newCli.FullName -Destination $targetCli -Force -ErrorAction SilentlyContinue
+      }
       Remove-Item -LiteralPath $SourcePath -Force -ErrorAction SilentlyContinue
       Start-Process -FilePath $TargetExe
     } finally {
@@ -784,6 +796,10 @@ TARGET_DIR="$(dirname "$TARGET")"
 NEW_MCP="$(find "$STAGE" -name 'glyph-mcp' -type f | head -n 1)"
 if [ -n "$NEW_MCP" ] && [ -e "$TARGET_DIR/glyph-mcp" ]; then
   cp -f "$NEW_MCP" "$TARGET_DIR/glyph-mcp.new" && chmod +x "$TARGET_DIR/glyph-mcp.new" && mv -f "$TARGET_DIR/glyph-mcp.new" "$TARGET_DIR/glyph-mcp"
+fi
+NEW_CLI="$(find "$STAGE" -name 'glyph-cli' -type f | head -n 1)"
+if [ -n "$NEW_CLI" ]; then
+  cp -f "$NEW_CLI" "$TARGET_DIR/glyph-cli.new" && chmod +x "$TARGET_DIR/glyph-cli.new" && mv -f "$TARGET_DIR/glyph-cli.new" "$TARGET_DIR/glyph-cli"
 fi
 rm -rf "$STAGE" "$SRC"
 nohup "$TARGET" >/dev/null 2>&1 &
@@ -1035,6 +1051,11 @@ mod tests {
             download_url: "https://example.invalid/Glyph-v3.0.3-macos-universal-cli.tar.gz".into(),
             size: 350,
         });
+        assets.push(ReleaseAsset {
+            name: "Glyph-v3.0.3-windows-x64-cli.exe".into(),
+            download_url: "https://example.invalid/Glyph-v3.0.3-windows-x64-cli.exe".into(),
+            size: 280,
+        });
 
         assert_eq!(
             select_cli_update_asset_for(&assets, "linux").map(|a| a.name),
@@ -1046,7 +1067,16 @@ mod tests {
         );
         assert_eq!(
             select_cli_update_asset_for(&assets, "windows").map(|a| a.name),
-            Some("Glyph-v3.0.0-windows-x64.zip".into())
+            Some("Glyph-v3.0.3-windows-x64-cli.exe".into())
+        );
+        // Desktop selector must still pick the full GUI standalone exe on Windows, never `-cli.exe`.
+        assert_eq!(
+            select_desktop_update_asset_for(&assets, "windows", false, false, false, false)
+                .map(|(a, k)| (a.name, k)),
+            Some((
+                "Glyph-v3.0.0-windows-x64.exe".into(),
+                UpdateInstallKind::WindowsStandalone
+            ))
         );
         // Desktop selector must still pick the full GUI tarball on Linux, never `-cli.tar.gz`.
         assert_eq!(
