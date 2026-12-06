@@ -1,7 +1,8 @@
 use glyph_api::{
-    ensure_mcp_token, start_local_api, ApiHostKeyPolicy, ApiUiEvent, ApiUiTab,
-    LocalVaultApiController,
+    ensure_mcp_token, handshake_proof, start_local_api, ApiAccessControl, ApiUiEvent, ApiUiTab,
+    LocalApiHandle, LocalVaultApiController, READ_ROUTES, WRITE_ROUTES,
 };
+use glyph_core::agent_access::{AgentAccessMode, AgentAccessSettings};
 use glyph_core::models::{
     AuthMethod, HostGroup, IdentityInput, ServerConfigInput, SshKeyAlgorithm,
 };
@@ -58,7 +59,10 @@ impl SimpleSftpServer {
             return self.root.clone();
         }
         let mut out = self.root.clone();
-        for comp in rel.split('/').filter(|s| !s.is_empty() && *s != "." && *s != "..") {
+        for comp in rel
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        {
             out.push(comp);
         }
         out
@@ -202,7 +206,8 @@ impl SftpHandler for SimpleSftpServer {
         oldpath: String,
         newpath: String,
     ) -> Result<Status, Self::Error> {
-        fs::rename(self.resolve(&oldpath), self.resolve(&newpath)).map_err(|_| SftpStatus::Failure)?;
+        fs::rename(self.resolve(&oldpath), self.resolve(&newpath))
+            .map_err(|_| SftpStatus::Failure)?;
         Ok(Self::ok(id))
     }
 
@@ -227,7 +232,8 @@ impl SftpHandler for SimpleSftpServer {
         let file = opts.open(&path).map_err(|_| SftpStatus::NoSuchFile)?;
         let handle = format!("h-{}", self.next_id);
         self.next_id += 1;
-        self.handles.insert(handle.clone(), OpenFileState::File(file));
+        self.handles
+            .insert(handle.clone(), OpenFileState::File(file));
         Ok(Handle { id, handle })
     }
 
@@ -321,9 +327,7 @@ impl Handler for LoopbackSshHandler {
                 });
             }
             Err(_) => {
-                reply
-                    .reject(russh::ChannelOpenFailure::ConnectFailed)
-                    .await;
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             }
         }
         Ok(())
@@ -359,7 +363,29 @@ impl Handler for LoopbackSshHandler {
         session.channel_success(channel)?;
         let cmd = String::from_utf8_lossy(data).to_string();
         let handle = session.handle();
-        if cmd.contains("===GLYPH_DELIMITER===") {
+        let mut exit_status = 0u32;
+        if cmd == "glyph-test hang" {
+            // Like `tail -f`: accepted, then silence. No exit status, no EOF, no close.
+            return Ok(());
+        } else if cmd == "glyph-test drop" {
+            // The server goes away (reboot, idle timeout, network loss).
+            tokio::spawn(async move {
+                let _ = handle
+                    .disconnect(
+                        russh::Disconnect::ByApplication,
+                        "going away".into(),
+                        "en".into(),
+                    )
+                    .await;
+            });
+            return Ok(());
+        } else if cmd == "glyph-test fail" {
+            let _ = handle.data(channel, "partial out\n").await;
+            let _ = handle
+                .extended_data(channel, 1, "boom: no such thing\n")
+                .await;
+            exit_status = 3;
+        } else if cmd.contains("===GLYPH_DELIMITER===") {
             let _ = handle
                 .data(
                     channel,
@@ -420,7 +446,7 @@ NO_GPU\n",
         } else if let Some(rest) = cmd.strip_prefix("echo ") {
             let _ = handle.data(channel, format!("{}\n", rest.trim())).await;
         }
-        let _ = handle.exit_status_request(channel, 0).await;
+        let _ = handle.exit_status_request(channel, exit_status).await;
         let _ = handle.eof(channel).await;
         let _ = handle.close(channel).await;
         Ok(())
@@ -495,14 +521,25 @@ async fn spawn_echo_server() -> SocketAddr {
     addr
 }
 
+/// Full access, with first-use host-key trust switched on because the test servers
+/// have never been connected to.
+fn full_access() -> AgentAccessSettings {
+    AgentAccessSettings {
+        mode: AgentAccessMode::Full,
+        auto_trust_new_host_keys: true,
+        allow_non_loopback_remote_tunnels: false,
+    }
+}
+
 #[tokio::test]
-async fn local_api_all_13_routes_and_auth_e2e() {
+async fn local_api_all_36_routes_and_auth_e2e() {
     glyph_core::updater::ensure_rustls_ring_provider();
     let uniq = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let temp_dir = std::env::temp_dir().join(format!("glyph-api-e2e-{}-{uniq}", std::process::id()));
+    let temp_dir =
+        std::env::temp_dir().join(format!("glyph-api-e2e-{}-{uniq}", std::process::id()));
     let sftp_root = temp_dir.join("sftp");
     fs::create_dir_all(&sftp_root).expect("mkdir");
 
@@ -565,18 +602,20 @@ async fn local_api_all_13_routes_and_auth_e2e() {
     let vault_arc = Arc::new(StdMutex::new(vault));
     let sessions: Arc<Mutex<HashMap<String, SshSession>>> = Arc::new(Mutex::new(HashMap::new()));
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<ApiUiEvent>();
+    let access = ApiAccessControl::new(full_access());
 
     let controller = Arc::new(LocalVaultApiController::new(
         Arc::clone(&vault_arc),
         Arc::clone(&sessions),
         Some(ui_tx),
-        ApiHostKeyPolicy::AutoTrustFirstUse,
+        access.clone(),
     ));
 
     let api_handle = start_local_api(
         SocketAddr::from(([127, 0, 0, 1], 0)),
         token.clone(),
         controller,
+        access,
     )
     .await
     .expect("start api");
@@ -637,7 +676,18 @@ async fn local_api_all_13_routes_and_auth_e2e() {
         .json()
         .await
         .expect("exec json");
-    assert_eq!(exec_res["output"].as_str().unwrap_or("").trim(), "api-hello");
+    assert_eq!(
+        exec_res["output"].as_str().unwrap_or("").trim(),
+        "api-hello"
+    );
+    assert_eq!(
+        exec_res["stdout"].as_str().unwrap_or("").trim(),
+        "api-hello"
+    );
+    assert_eq!(exec_res["stderr"], "");
+    assert_eq!(exec_res["exitCode"], 0);
+    assert_eq!(exec_res["timedOut"], false);
+    assert_eq!(exec_res["truncated"], false);
 
     // 5. POST /api/sftp/write & /api/sftp/read
     let write_res: Value = client
@@ -747,7 +797,10 @@ async fn local_api_all_13_routes_and_auth_e2e() {
         .json()
         .await
         .expect("cont json");
-    assert!(cont_res["output"].as_str().unwrap_or("").contains("redis:7"));
+    assert!(cont_res["output"]
+        .as_str()
+        .unwrap_or("")
+        .contains("redis:7"));
 
     // 9. Commands add + list + remove
     let cmd_add: Value = client
@@ -774,7 +827,9 @@ async fn local_api_all_13_routes_and_auth_e2e() {
         .await
         .expect("cmds json");
     let cmds = cmds_resp["commands"].as_array().expect("commands array");
-    assert!(cmds.iter().any(|c| c["id"] == cmd_id && c["name"] == "Disk Free"));
+    assert!(cmds
+        .iter()
+        .any(|c| c["id"] == cmd_id && c["name"] == "Disk Free"));
 
     let cmd_rm: Value = client
         .post(format!("{base}/api/commands/remove"))
@@ -825,7 +880,9 @@ async fn local_api_all_13_routes_and_auth_e2e() {
         .json()
         .await
         .expect("sftp list json");
-    assert!(list_dir.iter().any(|e| e["filename"] == "api_dir" && e["isDir"] == true));
+    assert!(list_dir
+        .iter()
+        .any(|e| e["filename"] == "api_dir" && e["isDir"] == true));
 
     let ren_res: Value = client
         .post(format!("{base}/api/sftp/rename"))
@@ -975,7 +1032,10 @@ async fn local_api_all_13_routes_and_auth_e2e() {
         .json()
         .await
         .expect("logs json");
-    assert!(logs_res["logs"].as_str().unwrap_or("").contains("Ready to accept"));
+    assert!(logs_res["logs"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Ready to accept"));
 
     let insp_res: Value = client
         .post(format!("{base}/api/containers/inspect"))
@@ -1176,4 +1236,694 @@ async fn local_api_all_13_routes_and_auth_e2e() {
 
     api_handle.shutdown().await;
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+// ── Access control, limits and policies ───────────────────────────────────────
+
+const GET_ROUTES: &[&str] = &[
+    "/api/servers",
+    "/api/groups",
+    "/api/snippet_packages",
+    "/api/ssh_keys",
+    "/api/identities",
+    "/api/known_hosts",
+];
+
+/// One mock SSH server, one saved server in a fresh vault, and the API in front.
+struct Fixture {
+    temp_dir: PathBuf,
+    sftp_root: PathBuf,
+    base: String,
+    token: String,
+    server_id: String,
+    group_id: String,
+    ssh_addr: SocketAddr,
+    vault: Arc<StdMutex<VaultManager>>,
+    access: ApiAccessControl,
+    api: LocalApiHandle,
+    client: reqwest::Client,
+}
+
+impl Fixture {
+    async fn start(tag: &str, settings: AgentAccessSettings) -> Self {
+        glyph_core::updater::ensure_rustls_ring_provider();
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("glyph-api-e2e-{tag}-{}-{uniq}", std::process::id()));
+        let sftp_root = temp_dir.join("sftp");
+        fs::create_dir_all(&sftp_root).expect("mkdir");
+        let ssh_addr = spawn_ssh_server(sftp_root.clone()).await;
+
+        let mut vault =
+            VaultManager::open_for_test(temp_dir.join("vault"), [43u8; 32]).expect("vault");
+        let group_id = vault
+            .add_group(HostGroup {
+                id: "grp-one".into(),
+                name: "One".into(),
+                parent_id: None,
+                identity_id: None,
+                proxy_jump_id: None,
+                default_port: None,
+                tags: Vec::new(),
+            })
+            .expect("add group");
+        let server_id = vault
+            .add_server(ServerConfigInput {
+                name: "Loopback".into(),
+                host: "127.0.0.1".into(),
+                username: "tester".into(),
+                port: ssh_addr.port(),
+                password: Some("secret-pass".into()),
+                auth_method: AuthMethod::Password,
+                group_id: Some(group_id.clone()),
+                ..Default::default()
+            })
+            .expect("add server");
+
+        let token = ensure_mcp_token(&temp_dir.join("mcp_token")).expect("token");
+        let vault = Arc::new(StdMutex::new(vault));
+        let access = ApiAccessControl::new(settings);
+        let controller = Arc::new(LocalVaultApiController::new(
+            Arc::clone(&vault),
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+            access.clone(),
+        ));
+        let api = start_local_api(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            token.clone(),
+            controller,
+            access.clone(),
+        )
+        .await
+        .expect("start api");
+
+        Self {
+            temp_dir,
+            sftp_root,
+            base: format!("http://{}", api.addr()),
+            token,
+            server_id,
+            group_id,
+            ssh_addr,
+            vault,
+            access,
+            api,
+            client: reqwest::Client::new(),
+        }
+    }
+
+    async fn read(resp: reqwest::Response) -> (StatusCode, Value) {
+        let status = resp.status();
+        let text = resp.text().await.expect("body");
+        let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        (status, value)
+    }
+
+    async fn post(&self, route: &str, body: Value) -> (StatusCode, Value) {
+        let resp = self
+            .client
+            .post(format!("{}{route}", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .expect("post");
+        Self::read(resp).await
+    }
+
+    async fn get(&self, route: &str) -> (StatusCode, Value) {
+        let resp = self
+            .client
+            .get(format!("{}{route}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .expect("get");
+        Self::read(resp).await
+    }
+
+    /// Calls a route with its own method and an empty body, which is enough to see
+    /// whether the access checks let it through.
+    async fn probe(&self, route: &str) -> (StatusCode, Value) {
+        if GET_ROUTES.contains(&route) {
+            self.get(route).await
+        } else {
+            self.post(route, json!({})).await
+        }
+    }
+
+    fn known_hosts(&self) -> usize {
+        self.vault.lock().unwrap().list_known_hosts().len()
+    }
+
+    async fn finish(self) {
+        self.api.shutdown().await;
+        let _ = fs::remove_dir_all(&self.temp_dir);
+    }
+}
+
+#[test]
+fn route_lists_cover_all_36_routes_without_overlap() {
+    assert_eq!(READ_ROUTES.len() + WRITE_ROUTES.len(), 36);
+    for route in READ_ROUTES {
+        assert!(!WRITE_ROUTES.contains(route), "{route} is in both lists");
+    }
+    for route in GET_ROUTES {
+        assert!(READ_ROUTES.contains(route), "{route} must be a read route");
+    }
+}
+
+#[tokio::test]
+async fn read_only_mode_refuses_every_changing_route_and_still_reads() {
+    let fx = Fixture::start(
+        "readonly",
+        AgentAccessSettings {
+            mode: AgentAccessMode::ReadOnly,
+            auto_trust_new_host_keys: true,
+            allow_non_loopback_remote_tunnels: false,
+        },
+    )
+    .await;
+
+    for route in WRITE_ROUTES {
+        let (status, body) = fx.probe(route).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{route}: {body}");
+        assert_eq!(body["code"], "read_only", "{route}");
+    }
+
+    // A well-formed request is refused as well, and nothing reaches the server.
+    let (status, body) = fx
+        .post(
+            "/api/sftp/write",
+            json!({ "serverId": fx.server_id, "path": "/nope.txt", "content": "x" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "read_only");
+    assert!(!fx.sftp_root.join("nope.txt").exists());
+    let (status, _) = fx
+        .post(
+            "/api/execute",
+            json!({ "serverId": fx.server_id, "command": "echo hi" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = fx
+        .post(
+            "/api/secrets/add",
+            json!({ "serverId": fx.server_id, "name": "K", "value": "v" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(fx
+        .vault
+        .lock()
+        .unwrap()
+        .list_secrets(&fx.server_id)
+        .is_empty());
+
+    // Listing, reading and statistics still work.
+    fs::write(fx.sftp_root.join("readme.txt"), "hello").expect("seed file");
+    let (status, servers) = fx.get("/api/servers").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(servers.as_array().map(Vec::len), Some(1));
+    let (status, list) = fx
+        .post(
+            "/api/sftp/list",
+            json!({ "serverId": fx.server_id, "path": "/" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let (status, file) = fx
+        .post(
+            "/api/sftp/read",
+            json!({ "serverId": fx.server_id, "path": "/readme.txt" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(file["content"], "hello");
+    let (status, stats) = fx
+        .post("/api/telemetry", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stats}");
+    let (status, _) = fx
+        .post("/api/containers/list", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    for route in GET_ROUTES {
+        assert_eq!(fx.get(route).await.0, StatusCode::OK, "{route}");
+    }
+
+    // The owner switches to full access: the same call now goes through.
+    fx.access.update_settings(full_access()).expect("update");
+    let (status, body) = fx
+        .post(
+            "/api/execute",
+            json!({ "serverId": fx.server_id, "command": "echo hi" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn off_mode_refuses_every_route() {
+    let fx = Fixture::start(
+        "off",
+        AgentAccessSettings {
+            mode: AgentAccessMode::Off,
+            ..AgentAccessSettings::default()
+        },
+    )
+    .await;
+    for route in READ_ROUTES.iter().chain(WRITE_ROUTES) {
+        let (status, body) = fx.probe(route).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{route}: {body}");
+        assert_eq!(body["code"], "agent_access_off", "{route}");
+    }
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn locked_app_refuses_every_route_with_423() {
+    let fx = Fixture::start("locked", full_access()).await;
+    fx.access.set_locked(true);
+    for route in READ_ROUTES.iter().chain(WRITE_ROUTES) {
+        let (status, body) = fx.probe(route).await;
+        assert_eq!(status, StatusCode::LOCKED, "{route}: {body}");
+        assert_eq!(body["code"], "locked", "{route}");
+    }
+    // The token is still checked first, so a stranger learns nothing about the lock.
+    let stranger = fx
+        .client
+        .get(format!("{}/api/servers", fx.base))
+        .bearer_auth("wrong-token")
+        .send()
+        .await
+        .expect("stranger");
+    assert_eq!(stranger.status(), StatusCode::UNAUTHORIZED);
+
+    fx.access.set_locked(false);
+    assert_eq!(fx.get("/api/servers").await.0, StatusCode::OK);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn unknown_host_key_is_refused_unless_first_use_trust_is_enabled() {
+    let fx = Fixture::start(
+        "hostkey",
+        AgentAccessSettings {
+            mode: AgentAccessMode::Full,
+            ..AgentAccessSettings::default()
+        },
+    )
+    .await;
+
+    let (status, body) = fx
+        .post("/api/connect", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "host_key_unknown");
+    let msg = body["error"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("connect to this server once in the Glyph app"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("SHA256:"),
+        "the fingerprint should be shown: {msg}"
+    );
+    assert_eq!(fx.known_hosts(), 0, "a refused key must not be saved");
+
+    // Every route that needs a connection is refused the same way.
+    let (status, body) = fx
+        .post(
+            "/api/execute",
+            json!({ "serverId": fx.server_id, "command": "echo hi" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "host_key_unknown");
+
+    // Opt-in: the owner allows first-use trust.
+    fx.access
+        .update_settings(full_access())
+        .expect("update settings");
+    let (status, body) = fx
+        .post("/api/connect", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(fx.known_hosts(), 1);
+
+    // A changed key is refused whatever the setting.
+    let (status, _) = fx
+        .post("/api/disconnect", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    fx.vault
+        .lock()
+        .unwrap()
+        .trust_host_key(
+            "127.0.0.1",
+            fx.ssh_addr.port(),
+            "ssh-ed25519",
+            "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        )
+        .expect("plant stale key");
+    let (status, body) = fx
+        .post("/api/connect", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "host_key_changed");
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn execute_reports_exit_status_stderr_and_timeout() {
+    let fx = Fixture::start("exec", full_access()).await;
+
+    let (status, res) = fx
+        .post(
+            "/api/execute",
+            json!({ "serverId": fx.server_id, "command": "glyph-test fail" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["exitCode"], 3);
+    assert_eq!(res["stdout"], "partial out\n");
+    assert_eq!(res["stderr"], "boom: no such thing\n");
+    assert_eq!(res["output"], "partial out\nboom: no such thing\n");
+    assert_eq!(res["timedOut"], false);
+
+    // A command that never exits comes back when its time limit is reached.
+    let started = std::time::Instant::now();
+    let (status, res) = fx
+        .post(
+            "/api/execute",
+            json!({ "serverId": fx.server_id, "command": "glyph-test hang", "timeoutSeconds": 1 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["timedOut"], true);
+    assert_eq!(res["timeoutSeconds"], 1);
+    assert!(res["exitCode"].is_null());
+    assert!(started.elapsed() < Duration::from_secs(20));
+
+    for bad in [0u64, 1801, 1_000_000] {
+        let (status, body) = fx
+            .post(
+                "/api/execute",
+                json!({ "serverId": fx.server_id, "command": "echo x", "timeoutSeconds": bad }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+
+    let (status, res) = fx
+        .post(
+            "/api/groups/execute",
+            json!({ "groupId": fx.group_id, "command": "glyph-test fail" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res[0]["ok"], false);
+    assert_eq!(res[0]["exitCode"], 3);
+    assert_eq!(res[0]["stderr"], "boom: no such thing\n");
+
+    let (status, res) = fx
+        .post(
+            "/api/groups/execute",
+            json!({ "groupId": fx.group_id, "command": "glyph-test hang", "timeoutSeconds": 1 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res[0]["ok"], false);
+    assert_eq!(res[0]["timedOut"], true);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_session_closed_by_the_server_is_replaced_on_the_next_call() {
+    let fx = Fixture::start("reconnect", full_access()).await;
+    let (status, body) = fx
+        .post("/api/connect", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The server drops the connection while the session is cached.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(30),
+        fx.post(
+            "/api/execute",
+            json!({ "serverId": fx.server_id, "command": "glyph-test drop", "timeoutSeconds": 5 }),
+        ),
+    )
+    .await
+    .expect("the dropping command must come back");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The next call finds the closed session, removes it and connects again. It used
+    // to wait forever on the sessions lock it was already holding.
+    let mut last = Value::Null;
+    let mut reconnected = false;
+    for _ in 0..3 {
+        let (status, body) = tokio::time::timeout(
+            Duration::from_secs(30),
+            fx.post(
+                "/api/execute",
+                json!({ "serverId": fx.server_id, "command": "echo again" }),
+            ),
+        )
+        .await
+        .expect("a call after the server closed the session must not hang");
+        if status == StatusCode::OK && body["stdout"] == "again\n" {
+            reconnected = true;
+            break;
+        }
+        last = body;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(reconnected, "no reconnect: {last}");
+
+    // Other routes that need a session keep working too.
+    let (status, body) = tokio::time::timeout(
+        Duration::from_secs(30),
+        fx.post("/api/telemetry", json!({ "serverId": fx.server_id })),
+    )
+    .await
+    .expect("telemetry must not hang");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn abandoned_requests_stop_their_commands() {
+    let fx = Fixture::start("abandon", full_access()).await;
+    let (status, _) = fx
+        .post("/api/connect", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // More hanging commands than a session runs at once, each given up on by its
+    // caller. If they kept running, the last command could never start.
+    let impatient = reqwest::Client::builder()
+        .timeout(Duration::from_millis(400))
+        .build()
+        .expect("client");
+    for _ in 0..6 {
+        let res = impatient
+            .post(format!("{}/api/execute", fx.base))
+            .bearer_auth(&fx.token)
+            .json(&json!({
+                "serverId": fx.server_id,
+                "command": "glyph-test hang",
+                "timeoutSeconds": 600
+            }))
+            .send()
+            .await;
+        assert!(
+            res.is_err(),
+            "the hanging command should outlive the client timeout"
+        );
+    }
+
+    let res = tokio::time::timeout(
+        Duration::from_secs(20),
+        fx.post(
+            "/api/execute",
+            json!({ "serverId": fx.server_id, "command": "echo still-alive" }),
+        ),
+    )
+    .await
+    .expect("the session must not be wedged by abandoned commands");
+    assert_eq!(res.0, StatusCode::OK, "{}", res.1);
+    assert_eq!(res.1["stdout"], "still-alive\n");
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn remote_tunnels_stay_on_loopback_unless_allowed() {
+    let fx = Fixture::start("tunnel", full_access()).await;
+    let tunnel = |bind: &str, local: &str| {
+        json!({
+            "serverId": fx.server_id,
+            "remoteBindAddr": bind,
+            "remotePort": 0,
+            "localHost": local,
+            "localPort": 9
+        })
+    };
+
+    for (bind, local) in [
+        ("0.0.0.0", "127.0.0.1"),
+        ("", "192.168.1.10"),
+        ("127.0.0.1", "intranet.example"),
+        ("10.0.0.5", "localhost"),
+    ] {
+        let (status, body) = fx
+            .post("/api/tunnels/start_remote", tunnel(bind, local))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{bind} -> {local}: {body}");
+        assert_eq!(body["code"], "tunnel_not_allowed");
+    }
+    let (status, list) = fx
+        .post("/api/tunnels/list", json!({ "serverId": fx.server_id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().map(Vec::len), Some(0));
+
+    let (status, body) = fx
+        .post(
+            "/api/tunnels/start_remote",
+            tunnel("localhost", "127.0.0.1"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = fx
+        .post(
+            "/api/tunnels/stop",
+            json!({ "serverId": fx.server_id, "tunnelId": body["id"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    fx.access
+        .update_settings(AgentAccessSettings {
+            allow_non_loopback_remote_tunnels: true,
+            ..full_access()
+        })
+        .expect("update settings");
+    let (status, body) = fx
+        .post("/api/tunnels/start_remote", tunnel("0.0.0.0", "127.0.0.1"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn handshake_proves_the_token_and_browser_requests_are_refused() {
+    let fx = Fixture::start("handshake", full_access()).await;
+    let nonce = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // No bearer token: this is what a client calls before it sends one.
+    let resp = fx
+        .client
+        .get(format!("{}/api/handshake?nonce={nonce}", fx.base))
+        .send()
+        .await
+        .expect("handshake");
+    let (status, body) = Fixture::read(resp).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["proof"],
+        handshake_proof(&fx.token, nonce, fx.api.addr().port())
+    );
+    assert_ne!(
+        body["proof"],
+        handshake_proof("some-other-token", nonce, fx.api.addr().port())
+    );
+    assert!(!body.to_string().contains(&fx.token));
+
+    let resp = fx
+        .client
+        .get(format!("{}/api/handshake?nonce=short", fx.base))
+        .send()
+        .await
+        .expect("bad nonce");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // A web page cannot use the API even with the token: it sends Origin, and a
+    // DNS-rebinding page arrives with its own name in Host.
+    let resp = fx
+        .client
+        .get(format!("{}/api/servers", fx.base))
+        .bearer_auth(&fx.token)
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .expect("origin");
+    let (status, body) = Fixture::read(resp).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "not_local");
+
+    let resp = fx
+        .client
+        .get(format!("{}/api/servers", fx.base))
+        .bearer_auth(&fx.token)
+        .header("Host", "evil.example:15354")
+        .send()
+        .await
+        .expect("host");
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn delete_needs_an_explicit_recursive_flag_and_refuses_broad_targets() {
+    let fx = Fixture::start("delete", full_access()).await;
+    fs::create_dir_all(fx.sftp_root.join("top/sub")).expect("mkdir");
+    fs::write(fx.sftp_root.join("top/sub/keep.txt"), "data").expect("seed");
+    let delete = |path: &str, is_dir: bool, recursive: bool| json!({ "serverId": fx.server_id, "path": path, "isDir": is_dir, "recursive": recursive });
+
+    // A directory with content is not removed without `recursive`.
+    let (status, body) = fx
+        .post("/api/sftp/delete", delete("/top/sub", true, false))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().unwrap_or("").contains("recursive"));
+    assert!(fx.sftp_root.join("top/sub/keep.txt").exists());
+
+    for (path, is_dir, recursive) in [
+        ("/", true, true),
+        (".", true, false),
+        ("/top/..", true, true),
+        ("/top/../..", true, true),
+        ("/top", true, true),
+        ("/top/", true, true),
+        ("/top/sub/keep.txt", false, true),
+    ] {
+        let (status, body) = fx
+            .post("/api/sftp/delete", delete(path, is_dir, recursive))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
+    assert!(fx.sftp_root.join("top/sub/keep.txt").exists());
+
+    let (status, body) = fx
+        .post(
+            "/api/sftp/delete",
+            delete("/top/sub/keep.txt", false, false),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = fx
+        .post("/api/sftp/delete", delete("/top/sub", true, false))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!fx.sftp_root.join("top/sub").exists());
+    fx.finish().await;
 }

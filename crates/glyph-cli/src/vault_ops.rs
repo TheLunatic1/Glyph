@@ -1,7 +1,9 @@
 use anyhow::{anyhow, bail, Context, Result};
-use glyph_core::importers::{default_ssh_config_path, parse_ssh_config};
+use glyph_core::importers::{
+    add_imported_servers, default_ssh_config_path, parse_ssh_config_file_with_user_origin,
+};
 use glyph_core::models::{
-    AuthMethod, HostGroup, ServerConfigInput, ServerSummary, SshKeyAlgorithm,
+    AppLockAttempt, AuthMethod, HostGroup, ServerConfigInput, ServerSummary, SshKeyAlgorithm,
 };
 use glyph_core::vault::VaultManager;
 use glyph_core::zerotier;
@@ -10,28 +12,51 @@ use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
-/// Opens the local encrypted vault and prompts on the terminal if App Lock is enabled.
+/// Opens the local encrypted vault and, if the app lock is enabled, asks for its passcode
+/// on the terminal.
+///
+/// The app lock is a gate in Glyph's own interfaces (desktop, CLI, TUI). It is not what
+/// encrypts the vault: the vault key comes from the OS keychain or the key file, so the
+/// passcode does not protect the data from other programs running as the same user.
 pub fn open_unlocked_vault() -> Result<VaultManager> {
-    let vault = VaultManager::open_default()?;
+    let mut vault = VaultManager::open_default()?;
     if vault.app_lock_config().enabled {
         if !io::stdin().is_terminal() {
             bail!(
-                "Glyph Vault is locked with an App Lock passcode and cannot prompt in non-interactive mode."
+                "Glyph's app lock is enabled and its passcode cannot be asked for in non-interactive mode."
             );
         }
-        for attempt in 1..=3 {
-            let pass = rpassword::prompt_password("Glyph Master Passcode: ")
-                .context("Failed reading master passcode")?;
-            if vault.verify_app_lock_passcode(&pass) {
-                return Ok(vault);
-            }
-            if attempt < 3 {
-                eprintln!("Incorrect passcode ({attempt}/3). Try again.");
-            }
-        }
-        bail!("Too many incorrect Master Passcode attempts.");
+        unlock_app_lock(&mut vault)?;
     }
     Ok(vault)
+}
+
+fn unlock_app_lock(vault: &mut VaultManager) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 3;
+    for attempt in 1..=MAX_ATTEMPTS {
+        // Wrong attempts are counted in the vault, so the delay survives a new process.
+        let wait = vault.app_lock_retry_after_secs();
+        if wait > 0 {
+            bail!("Too many wrong app lock passcodes. Try again in {wait} s.");
+        }
+        let pass = rpassword::prompt_password("Glyph app lock passcode: ")
+            .context("Failed reading the app lock passcode")?;
+        match vault.try_unlock_app_lock(&pass)? {
+            AppLockAttempt::Unlocked => return Ok(()),
+            AppLockAttempt::Throttled { retry_after_secs }
+            | AppLockAttempt::Wrong { retry_after_secs }
+                if retry_after_secs > 0 =>
+            {
+                bail!("Wrong app lock passcode. Try again in {retry_after_secs} s.");
+            }
+            AppLockAttempt::Wrong { .. } | AppLockAttempt::Throttled { .. } => {
+                if attempt < MAX_ATTEMPTS {
+                    eprintln!("Incorrect passcode ({attempt}/{MAX_ATTEMPTS}). Try again.");
+                }
+            }
+        }
+    }
+    bail!("Too many incorrect app lock passcode attempts.")
 }
 
 /// Resolves a Vault server by exact ID, exact case-insensitive name, exact host, or unique prefix.
@@ -91,7 +116,12 @@ pub fn resolve_server<'a>(servers: &'a [ServerSummary], query: &str) -> Result<&
 
 fn format_candidates(list: &[&ServerSummary]) -> String {
     list.iter()
-        .map(|s| format!("  - {} ({}@{}:{}, id={})", s.name, s.username, s.host, s.port, s.id))
+        .map(|s| {
+            format!(
+                "  - {} ({}@{}:{}, id={})",
+                s.name, s.username, s.host, s.port, s.id
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -125,9 +155,11 @@ pub fn parse_adhoc_target(spec: &str) -> Option<(String, String, u16)> {
     if let Some((h, port_str)) = hp.rsplit_once(':') {
         if !h.is_empty() && !h.contains(':') {
             if let Ok(port) = port_str.parse::<u16>() {
-                if port > 0 {
-                    return Some((user.to_string(), h.to_string(), port));
+                // An explicit `:0` is not a host name; it is not a usable target either.
+                if port == 0 {
+                    return None;
                 }
+                return Some((user.to_string(), h.to_string(), port));
             }
         }
     }
@@ -155,7 +187,8 @@ fn confirm_yes(prompt: &str) -> Result<bool> {
 
 pub fn cmd_ls(json_out: bool) -> Result<()> {
     let vault = open_unlocked_vault()?;
-    let servers = vault.list_servers();
+    // Port and username as the host connects, so `user@host:port` can be pasted back.
+    let servers = vault.list_servers_effective();
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&servers)?);
@@ -304,13 +337,16 @@ pub fn cmd_add(
     };
 
     let id = vault.add_server(input)?;
-    println!("Saved server \"{clean_name}\" ({user}@{}:{port}) [id={id}]", host.trim());
+    println!(
+        "Saved server \"{clean_name}\" ({user}@{}:{port}) [id={id}]",
+        host.trim()
+    );
     Ok(())
 }
 
 pub fn cmd_rm(target: &str, yes: bool) -> Result<()> {
     let mut vault = open_unlocked_vault()?;
-    let servers = vault.list_servers();
+    let servers = vault.list_servers_effective();
     let srv = resolve_server(&servers, target)?.clone();
     let label = format!("{} ({}@{}:{})", srv.name, srv.username, srv.host, srv.port);
     if !yes && !confirm_yes(&format!("Delete saved server {label}?"))? {
@@ -397,7 +433,10 @@ pub fn cmd_keys_generate(name: &str, algo_str: &str, passphrase_prompt: bool) ->
 
     let mut vault = open_unlocked_vault()?;
     let created = vault.generate_ssh_key(name, algo, passphrase.as_deref())?;
-    println!("Generated {} key \"{}\" [{}]", created.algorithm, created.name, created.fingerprint_sha256);
+    println!(
+        "Generated {} key \"{}\" [{}]",
+        created.algorithm, created.name, created.fingerprint_sha256
+    );
     println!("\nPublic key:\n{}", created.public_key_openssh);
     Ok(())
 }
@@ -420,7 +459,10 @@ pub fn cmd_known_hosts_list() -> Result<()> {
         println!("No trusted host fingerprints stored in Glyph Vault.");
         return Ok(());
     }
-    println!("{:<28} {:<16} {:<48} TRUSTED", "HOST:PORT", "ALGO", "SHA256");
+    println!(
+        "{:<28} {:<16} {:<48} TRUSTED",
+        "HOST:PORT", "ALGO", "SHA256"
+    );
     println!("{}", "-".repeat(110));
     for kh in entries {
         println!(
@@ -447,42 +489,60 @@ pub fn cmd_import_ssh_config(path: Option<PathBuf>) -> Result<()> {
         None => default_ssh_config_path()
             .ok_or_else(|| anyhow!("Unable to locate default ~/.ssh/config path"))?,
     };
-    let content = fs::read_to_string(&target_path)
+    // Reading through the importer resolves `Include` relative to this file.
+    let parsed = parse_ssh_config_file_with_user_origin(&target_path)
         .with_context(|| format!("Failed to read SSH config at {}", target_path.display()))?;
-    let parsed = parse_ssh_config(&content);
     if parsed.is_empty() {
-        println!("No concrete Host entries found in {}.", target_path.display());
+        println!(
+            "No concrete Host entries found in {}.",
+            target_path.display()
+        );
         return Ok(());
     }
 
     let mut vault = open_unlocked_vault()?;
-    let existing: HashSet<(String, u16, String)> = vault
-        .list_servers()
-        .into_iter()
-        .map(|s| (s.host.to_ascii_lowercase(), s.port, s.username))
-        .collect();
-
-    let mut added = 0usize;
-    let mut skipped = 0usize;
-    for entry in parsed {
-        let key = (
-            entry.host.to_ascii_lowercase(),
-            entry.port,
-            entry.username.clone(),
-        );
-        if existing.contains(&key) {
-            skipped += 1;
-            continue;
-        }
-        vault.add_server(entry)?;
-        added += 1;
-    }
+    let total = parsed.len();
+    // Compared by the port and username each host connects with (port 0 = group default).
+    let fresh = drop_duplicate_imports(&vault.list_servers_effective(), parsed);
+    let skipped = total - fresh.len();
+    // Also links ProxyJump aliases to the jump hosts' vault entries.
+    let added = add_imported_servers(&mut vault, fresh)?;
 
     println!(
         "Imported {added} server(s) from {} ({skipped} duplicate(s) skipped).",
         target_path.display()
     );
     Ok(())
+}
+
+/// Keeps the imported entries that are not already in the vault. An entry matches a saved server
+/// with the same host (case-insensitive), port and username. When the config gave no `User`
+/// (`user_defaulted`), the username is ignored: earlier versions stored `root` for such hosts,
+/// and the local login name used now would otherwise add every one of them again.
+fn drop_duplicate_imports(
+    existing: &[ServerSummary],
+    parsed: Vec<(ServerConfigInput, bool)>,
+) -> Vec<ServerConfigInput> {
+    let with_user: HashSet<(String, u16, String)> = existing
+        .iter()
+        .map(|s| (s.host.to_ascii_lowercase(), s.port, s.username.clone()))
+        .collect();
+    let host_port: HashSet<(String, u16)> = existing
+        .iter()
+        .map(|s| (s.host.to_ascii_lowercase(), s.port))
+        .collect();
+    parsed
+        .into_iter()
+        .filter(|(entry, user_defaulted)| {
+            let host = entry.host.to_ascii_lowercase();
+            if *user_defaulted {
+                !host_port.contains(&(host, entry.port))
+            } else {
+                !with_user.contains(&(host, entry.port, entry.username.clone()))
+            }
+        })
+        .map(|(entry, _)| entry)
+        .collect()
 }
 
 pub fn cmd_export_vault(out_path: PathBuf) -> Result<()> {
@@ -499,7 +559,10 @@ pub fn cmd_export_vault(out_path: PathBuf) -> Result<()> {
     let encrypted = vault.export_servers_encrypted(&pass1, None)?;
     fs::write(&out_path, encrypted)
         .with_context(|| format!("Failed writing backup to {}", out_path.display()))?;
-    println!("Exported encrypted .glyph backup to {}", out_path.display());
+    println!(
+        "Exported servers to encrypted .glyph file {}",
+        out_path.display()
+    );
     Ok(())
 }
 
@@ -520,7 +583,9 @@ pub fn cmd_zerotier_info() -> Result<()> {
     match node_id {
         Some(id) => {
             println!("  Node ID:  {id}");
-            println!("  Note:     Authorize `{id}` on private networks at https://my.zerotier.com.");
+            println!(
+                "  Note:     Authorize `{id}` on private networks at https://my.zerotier.com."
+            );
         }
         None => {
             println!("  Node ID:  Not generated yet (auto-created on first ZeroTier connection).");
@@ -582,6 +647,9 @@ mod tests {
         );
         assert_eq!(parse_adhoc_target("prod-server"), None);
         assert_eq!(parse_adhoc_target("@10.0.0.1"), None);
+        // `:0` is not folded into the host name ("web:0").
+        assert_eq!(parse_adhoc_target("root@web:0"), None);
+        assert_eq!(parse_adhoc_target("root@[fc00::1]:0"), None);
     }
 
     #[test]
@@ -592,7 +660,10 @@ mod tests {
             sample_server("srv-223", "Prod Beta", "203.0.113.11", "ubuntu"),
         ];
 
-        assert_eq!(resolve_server(&servers, "srv-222").unwrap().name, "Prod Alpha");
+        assert_eq!(
+            resolve_server(&servers, "srv-222").unwrap().name,
+            "Prod Alpha"
+        );
         assert_eq!(resolve_server(&servers, "home lab").unwrap().id, "srv-111");
         assert_eq!(
             resolve_server(&servers, "203.0.113.11").unwrap().id,
@@ -601,5 +672,40 @@ mod tests {
         assert_eq!(resolve_server(&servers, "Home").unwrap().id, "srv-111");
         assert!(resolve_server(&servers, "Prod").is_err());
         assert!(resolve_server(&servers, "missing").is_err());
+    }
+
+    #[test]
+    fn ssh_config_reimport_skips_hosts_saved_as_root_when_the_config_gave_no_user() {
+        // Saved by an earlier version, which used `root` for hosts without `User`.
+        let existing = vec![
+            sample_server("srv-1", "web", "Web.Example.com", "root"),
+            sample_server("srv-2", "db", "db.example.com", "root"),
+        ];
+        let entry = |host: &str, user: &str| ServerConfigInput {
+            name: host.into(),
+            host: host.into(),
+            username: user.into(),
+            port: 22,
+            ..Default::default()
+        };
+        let parsed = vec![
+            // No `User` in the config: now the local login, still a duplicate.
+            (entry("web.example.com", "alice"), true),
+            // An explicit, different `User`: a different account, so it is imported.
+            (entry("db.example.com", "postgres"), false),
+            // An explicit `User` that matches: a duplicate.
+            (entry("db.example.com", "root"), false),
+            // A host that is not in the vault.
+            (entry("new.example.com", "alice"), true),
+        ];
+        let fresh = drop_duplicate_imports(&existing, parsed);
+        let kept: Vec<(&str, &str)> = fresh
+            .iter()
+            .map(|s| (s.host.as_str(), s.username.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [("db.example.com", "postgres"), ("new.example.com", "alice")]
+        );
     }
 }

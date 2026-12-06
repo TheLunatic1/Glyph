@@ -1,3 +1,7 @@
+//! Dialogs for working with saved hosts: reusable identities, host groups,
+//! host import and export, filling in a snippet's `{{variables}}`, and running
+//! one command across a host group.
+
 use crate::theme::{
     brand_button, danger_ghost_button, dark_input, dark_pick_list, dark_scrollable, glass_panel,
     modal_card, rgba, secondary_button, truncate_ellipsis, BRAND_400, BRAND_500, FONT_UI_BOLD,
@@ -42,6 +46,9 @@ pub struct IdentitiesModalState {
     pub passphrase: String,
     pub status: Option<String>,
     pub error: Option<String>,
+    /// "Delete" was clicked for the identity being edited and waits for its
+    /// confirmation.
+    pub confirm_delete: bool,
 }
 
 impl Default for IdentitiesModalState {
@@ -57,38 +64,43 @@ impl Default for IdentitiesModalState {
             passphrase: String::new(),
             status: None,
             error: None,
+            confirm_delete: false,
         }
+    }
+}
+
+/// What the Default Port box of a group holds: nothing (hosts keep their own
+/// port, or 22), a port, or something that is not a port.
+pub fn parse_group_port(text: &str) -> Result<Option<u16>, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    match t.parse::<u16>() {
+        Ok(p) if p > 0 => Ok(Some(p)),
+        _ => Err(format!(
+            "\"{t}\" is not a port. Enter a number from 1 to 65535, or leave the box empty."
+        )),
     }
 }
 
 // ---------------------------------------------------------------------------
 // 2. Host Group Modal
 // ---------------------------------------------------------------------------
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GroupModalState {
     pub editing_id: Option<String>,
     pub name: String,
     pub parent_id: Option<String>,
     pub identity_id: Option<String>,
     pub proxy_jump_id: Option<String>,
+    /// Empty by default: the group sets no port. A value here applies to
+    /// every host of the group whose own port box is left empty.
     pub default_port: String,
     pub tags: String,
     pub error: Option<String>,
-}
-
-impl Default for GroupModalState {
-    fn default() -> Self {
-        Self {
-            editing_id: None,
-            name: String::new(),
-            parent_id: None,
-            identity_id: None,
-            proxy_jump_id: None,
-            default_port: "22".to_string(),
-            tags: String::new(),
-            error: None,
-        }
-    }
+    /// "Delete Group" was clicked and waits for its confirmation.
+    pub confirm_delete: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -175,8 +187,10 @@ pub struct GroupRunModalState {
     pub error: Option<String>,
 }
 
+/// The host dialog that is open, if any: identities, a host group, host
+/// import, a snippet's variables, or a command run across a group.
 #[derive(Debug, Clone)]
-pub enum TermiusModal {
+pub enum HostModal {
     Identities(IdentitiesModalState),
     Group(GroupModalState),
     ImportHosts(HostImportModalState),
@@ -184,14 +198,40 @@ pub enum TermiusModal {
     GroupRun(GroupRunModalState),
 }
 
+impl HostModal {
+    /// Empties the password and passphrase typed into the identity form. Run
+    /// when the app locks.
+    pub fn scrub_secrets(&mut self) {
+        if let Self::Identities(st) = self {
+            st.password = String::new();
+            st.passphrase = String::new();
+        }
+    }
+
+    /// Escape: drops a pending "delete?" question. False when none was open,
+    /// in which case Escape closes the dialog.
+    pub fn cancel_pending_confirm(&mut self) -> bool {
+        match self {
+            Self::Identities(st) => std::mem::take(&mut st.confirm_delete),
+            Self::Group(st) => std::mem::take(&mut st.confirm_delete),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
-pub enum TermiusModalMsg {
+pub enum HostModalMsg {
     Close,
     Noop,
+    /// Cancel in a "delete?" question.
+    CancelDelete,
 
     // Identities
     IdentitySelectEdit(String),
     IdentityNew,
+    /// First click on Delete: show the question.
+    IdentityAskDelete,
+    /// "Delete" in the question.
     IdentityDelete(String),
     IdentityName(String),
     IdentityUsername(String),
@@ -211,6 +251,9 @@ pub enum TermiusModalMsg {
     GroupDefaultPort(String),
     GroupTags(String),
     GroupSave,
+    /// First click on Delete Group: show the question.
+    GroupAskDelete,
+    /// "Delete" in the question.
     GroupDelete(String),
 
     // Host Importer
@@ -243,7 +286,9 @@ pub enum TermiusModalMsg {
 
 fn backdrop_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.02, 0.024, 0.045, 0.72))),
+        background: Some(Background::Color(Color::from_rgba(
+            0.02, 0.024, 0.045, 0.72,
+        ))),
         snap: true,
         ..Default::default()
     }
@@ -271,9 +316,9 @@ fn active_pill_button(active: bool) -> impl Fn(&Theme, button::Status) -> button
 
 fn modal_shell<'a>(
     title: &'a str,
-    body: Element<'a, TermiusModalMsg>,
+    body: Element<'a, HostModalMsg>,
     width: f32,
-) -> Element<'a, TermiusModalMsg> {
+) -> Element<'a, HostModalMsg> {
     let header = row![
         text(title)
             .size(17)
@@ -281,7 +326,7 @@ fn modal_shell<'a>(
             .color(TEXT_PRIMARY)
             .width(Length::Fill),
         button(text("Close").size(12).color(TEXT_LIGHT))
-            .on_press(TermiusModalMsg::Close)
+            .on_press(HostModalMsg::Close)
             .padding([5, 11])
             .style(secondary_button),
     ]
@@ -293,7 +338,7 @@ fn modal_shell<'a>(
             .padding(20)
             .style(modal_card),
     )
-    .on_press(TermiusModalMsg::Noop);
+    .on_press(HostModalMsg::Noop);
 
     let backdrop = mouse_area(
         container(space().width(Length::Fill).height(Length::Fill))
@@ -301,7 +346,7 @@ fn modal_shell<'a>(
             .height(Length::Fill)
             .style(backdrop_style),
     )
-    .on_press(TermiusModalMsg::Close);
+    .on_press(HostModalMsg::Close);
 
     let fg = container(card)
         .width(Length::Fill)
@@ -317,18 +362,18 @@ fn modal_shell<'a>(
 }
 
 pub fn view<'a>(
-    modal: &'a TermiusModal,
+    modal: &'a HostModal,
     identities: &'a [IdentitySummary],
     groups: &'a [HostGroup],
     servers: &'a [ServerSummary],
     ssh_keys: &'a [SshKeySummary],
-) -> Element<'a, TermiusModalMsg> {
+) -> Element<'a, HostModalMsg> {
     match modal {
-        TermiusModal::Identities(st) => view_identities(st, identities, ssh_keys),
-        TermiusModal::Group(st) => view_group(st, groups, identities, servers),
-        TermiusModal::ImportHosts(st) => view_import_hosts(st, groups),
-        TermiusModal::SnippetVars(st) => view_snippet_vars(st),
-        TermiusModal::GroupRun(st) => view_group_run(st, groups),
+        HostModal::Identities(st) => view_identities(st, identities, ssh_keys, servers, groups),
+        HostModal::Group(st) => view_group(st, groups, identities, servers),
+        HostModal::ImportHosts(st) => view_import_hosts(st, groups),
+        HostModal::SnippetVars(st) => view_snippet_vars(st),
+        HostModal::GroupRun(st) => view_group_run(st, groups),
     }
 }
 
@@ -336,7 +381,9 @@ fn view_identities<'a>(
     st: &'a IdentitiesModalState,
     identities: &'a [IdentitySummary],
     ssh_keys: &'a [SshKeySummary],
-) -> Element<'a, TermiusModalMsg> {
+    servers: &'a [ServerSummary],
+    groups: &'a [HostGroup],
+) -> Element<'a, HostModalMsg> {
     let mut left_col = column![
         row![
             text("Saved Identities")
@@ -345,7 +392,7 @@ fn view_identities<'a>(
                 .color(TEXT_LIGHT)
                 .width(Length::Fill),
             button(text("+ New").size(11))
-                .on_press(TermiusModalMsg::IdentityNew)
+                .on_press(HostModalMsg::IdentityNew)
                 .padding([4, 9])
                 .style(active_pill_button(st.editing_id.is_none())),
         ]
@@ -374,7 +421,7 @@ fn view_identities<'a>(
                 ]
                 .spacing(2),
             )
-            .on_press(TermiusModalMsg::IdentitySelectEdit(ident.id.clone()))
+            .on_press(HostModalMsg::IdentitySelectEdit(ident.id.clone()))
             .padding([8, 10])
             .width(Length::Fill)
             .style(active_pill_button(selected));
@@ -425,7 +472,7 @@ fn view_identities<'a>(
                 .color(TEXT_SECONDARY)
                 .width(Length::Fixed(100.0)),
             text_input("e.g. Prod Root Key", &st.name)
-                .on_input(TermiusModalMsg::IdentityName)
+                .on_input(HostModalMsg::IdentityName)
                 .padding([7, 10])
                 .size(13)
                 .style(dark_input),
@@ -437,7 +484,7 @@ fn view_identities<'a>(
                 .color(TEXT_SECONDARY)
                 .width(Length::Fixed(100.0)),
             text_input("root", &st.username)
-                .on_input(TermiusModalMsg::IdentityUsername)
+                .on_input(HostModalMsg::IdentityUsername)
                 .padding([7, 10])
                 .size(13)
                 .style(dark_input),
@@ -456,7 +503,7 @@ fn view_identities<'a>(
                     AuthMethod::Agent,
                 ],
                 Some(st.auth_method),
-                TermiusModalMsg::IdentityAuthMethod,
+                HostModalMsg::IdentityAuthMethod,
             )
             .text_size(12)
             .padding([6, 10])
@@ -484,7 +531,7 @@ fn view_identities<'a>(
                         &st.password
                     )
                     .secure(true)
-                    .on_input(TermiusModalMsg::IdentityPassword)
+                    .on_input(HostModalMsg::IdentityPassword)
                     .padding([7, 10])
                     .size(13)
                     .style(dark_input),
@@ -500,7 +547,7 @@ fn view_identities<'a>(
                         .color(TEXT_SECONDARY)
                         .width(Length::Fixed(100.0)),
                     pick_list(key_choices, sel_key, |c| {
-                        TermiusModalMsg::IdentitySshKey((!c.id.is_empty()).then_some(c.id))
+                        HostModalMsg::IdentitySshKey((!c.id.is_empty()).then_some(c.id))
                     })
                     .text_size(12)
                     .padding([6, 10])
@@ -518,12 +565,12 @@ fn view_identities<'a>(
                             .color(TEXT_SECONDARY)
                             .width(Length::Fixed(100.0)),
                         text_input("~/.ssh/id_ed25519", &st.private_key_path)
-                            .on_input(TermiusModalMsg::IdentityKeyPath)
+                            .on_input(HostModalMsg::IdentityKeyPath)
                             .padding([7, 10])
                             .size(13)
                             .style(dark_input),
                         button(text("Browse").size(12).color(TEXT_LIGHT))
-                            .on_press(TermiusModalMsg::IdentityBrowseKey)
+                            .on_press(HostModalMsg::IdentityBrowseKey)
                             .padding([7, 10])
                             .style(secondary_button),
                     ]
@@ -538,7 +585,7 @@ fn view_identities<'a>(
                             .width(Length::Fixed(100.0)),
                         text_input("Optional key passphrase", &st.passphrase)
                             .secure(true)
-                            .on_input(TermiusModalMsg::IdentityPassphrase)
+                            .on_input(HostModalMsg::IdentityPassphrase)
                             .padding([7, 10])
                             .size(13)
                             .style(dark_input),
@@ -561,27 +608,44 @@ fn view_identities<'a>(
         form = form.push(text(msg).size(12).color(GREEN_400));
     }
 
-    let mut actions = row![
-        button(text("Save Identity").size(13).color(Color::WHITE))
-            .on_press(TermiusModalMsg::IdentitySave)
-            .padding([8, 16])
-            .style(brand_button),
-    ]
+    let mut actions = row![button(text("Save Identity").size(13).color(Color::WHITE))
+        .on_press(HostModalMsg::IdentitySave)
+        .padding([8, 16])
+        .style(brand_button),]
     .spacing(8);
 
-    if let Some(id) = &st.editing_id {
+    if st.editing_id.is_some() && !st.confirm_delete {
         actions = actions.push(
             button(text("Delete").size(12))
-                .on_press(TermiusModalMsg::IdentityDelete(id.clone()))
+                .on_press(HostModalMsg::IdentityAskDelete)
                 .padding([8, 12])
                 .style(danger_ghost_button),
         );
     }
     form = form.push(space().height(4)).push(actions);
+    if let (true, Some(id)) = (st.confirm_delete, &st.editing_id) {
+        // Say what loses its credentials before anything is deleted.
+        let deps = crate::ui::inherit::identity_dependants(id, servers, groups);
+        let question = match deps.describe() {
+            Some(d) => format!(
+                "Delete this identity? {d} use it and will have no sign-in details from it afterwards."
+            ),
+            None => "Delete this identity? Nothing uses it.".to_string(),
+        };
+        form = form.push(crate::ui::confirm::confirm_row(
+            question,
+            "Delete identity",
+            HostModalMsg::IdentityDelete(id.clone()),
+            HostModalMsg::CancelDelete,
+        ));
+    }
 
     let body = row![
         left_pane,
-        container(form).padding(14).width(Length::Fill).style(glass_panel),
+        container(form)
+            .padding(14)
+            .width(Length::Fill)
+            .style(glass_panel),
     ]
     .spacing(12);
 
@@ -593,7 +657,7 @@ fn view_group<'a>(
     groups: &'a [HostGroup],
     identities: &'a [IdentitySummary],
     servers: &'a [ServerSummary],
-) -> Element<'a, TermiusModalMsg> {
+) -> Element<'a, HostModalMsg> {
     let parent_choices: Vec<OptionChoice> = std::iter::once(OptionChoice {
         id: String::new(),
         label: "(Root Group)".to_string(),
@@ -663,7 +727,7 @@ fn view_group<'a>(
                 .color(TEXT_SECONDARY)
                 .width(Length::Fixed(130.0)),
             text_input("e.g. Production / US-East", &st.name)
-                .on_input(TermiusModalMsg::GroupName)
+                .on_input(HostModalMsg::GroupName)
                 .padding([7, 10])
                 .size(13)
                 .style(dark_input),
@@ -675,7 +739,7 @@ fn view_group<'a>(
                 .color(TEXT_SECONDARY)
                 .width(Length::Fixed(130.0)),
             pick_list(parent_choices, sel_parent, |c| {
-                TermiusModalMsg::GroupParent((!c.id.is_empty()).then_some(c.id))
+                HostModalMsg::GroupParent((!c.id.is_empty()).then_some(c.id))
             })
             .text_size(12)
             .padding([6, 10])
@@ -688,7 +752,7 @@ fn view_group<'a>(
                 .color(TEXT_SECONDARY)
                 .width(Length::Fixed(130.0)),
             pick_list(id_choices, sel_id, |c| {
-                TermiusModalMsg::GroupIdentity((!c.id.is_empty()).then_some(c.id))
+                HostModalMsg::GroupIdentity((!c.id.is_empty()).then_some(c.id))
             })
             .text_size(12)
             .padding([6, 10])
@@ -701,7 +765,7 @@ fn view_group<'a>(
                 .color(TEXT_SECONDARY)
                 .width(Length::Fixed(130.0)),
             pick_list(jump_choices, sel_jump, |c| {
-                TermiusModalMsg::GroupJumpHost((!c.id.is_empty()).then_some(c.id))
+                HostModalMsg::GroupJumpHost((!c.id.is_empty()).then_some(c.id))
             })
             .text_size(12)
             .padding([6, 10])
@@ -713,13 +777,23 @@ fn view_group<'a>(
                 .size(12)
                 .color(TEXT_SECONDARY)
                 .width(Length::Fixed(130.0)),
-            text_input("22", &st.default_port)
-                .on_input(TermiusModalMsg::GroupDefaultPort)
+            text_input("none", &st.default_port)
+                .on_input(HostModalMsg::GroupDefaultPort)
                 .padding([7, 10])
                 .size(13)
                 .width(Length::Fixed(90.0))
                 .style(dark_input),
+            match parse_group_port(&st.default_port) {
+                Err(_) => text("Not a port (1-65535)").size(11).color(RED_400),
+                Ok(Some(_)) => text("Used by hosts whose own port is left empty.")
+                    .size(11)
+                    .color(TEXT_MUTED),
+                Ok(None) => text("Empty: hosts use their own port, or 22.")
+                    .size(11)
+                    .color(TEXT_MUTED),
+            },
         ]
+        .spacing(8)
         .align_y(alignment::Vertical::Center),
         row![
             text("Group Tags")
@@ -727,7 +801,7 @@ fn view_group<'a>(
                 .color(TEXT_SECONDARY)
                 .width(Length::Fixed(130.0)),
             text_input("prod, aws, k8s (comma separated)", &st.tags)
-                .on_input(TermiusModalMsg::GroupTags)
+                .on_input(HostModalMsg::GroupTags)
                 .padding([7, 10])
                 .size(13)
                 .style(dark_input),
@@ -741,24 +815,37 @@ fn view_group<'a>(
         col = col.push(text(err).size(12).color(RED_400));
     }
 
-    let mut btns = row![
-        button(text("Save Group").size(13).color(Color::WHITE))
-            .on_press(TermiusModalMsg::GroupSave)
-            .padding([8, 16])
-            .style(brand_button),
-    ]
+    let mut btns = row![button(text("Save Group").size(13).color(Color::WHITE))
+        .on_press(HostModalMsg::GroupSave)
+        .padding([8, 16])
+        .style(brand_button),]
     .spacing(8);
 
-    if let Some(gid) = &st.editing_id {
+    if st.editing_id.is_some() && !st.confirm_delete {
         btns = btns.push(
             button(text("Delete Group").size(12))
-                .on_press(TermiusModalMsg::GroupDelete(gid.clone()))
+                .on_press(HostModalMsg::GroupAskDelete)
                 .padding([8, 12])
                 .style(danger_ghost_button),
         );
     }
 
     col = col.push(space().height(6)).push(btns);
+    if let (true, Some(gid)) = (st.confirm_delete, &st.editing_id) {
+        let deps = crate::ui::inherit::group_dependants(gid, servers, groups);
+        let question = match deps.describe() {
+            Some(d) => format!(
+                "Delete this group? {d} stay in the vault but lose the identity, jump host, port and tags this group gave them."
+            ),
+            None => "Delete this group? It is empty.".to_string(),
+        };
+        col = col.push(crate::ui::confirm::confirm_row(
+            question,
+            "Delete group",
+            HostModalMsg::GroupDelete(gid.clone()),
+            HostModalMsg::CancelDelete,
+        ));
+    }
     let title = if st.editing_id.is_some() {
         "Edit Host Group"
     } else {
@@ -770,14 +857,14 @@ fn view_group<'a>(
 fn view_import_hosts<'a>(
     st: &'a HostImportModalState,
     groups: &'a [HostGroup],
-) -> Element<'a, TermiusModalMsg> {
+) -> Element<'a, HostModalMsg> {
     let tabs = row![
         button(text("OpenSSH ~/.ssh/config").size(12))
-            .on_press(TermiusModalMsg::ImportTab(HostImportTab::SshConfig))
+            .on_press(HostModalMsg::ImportTab(HostImportTab::SshConfig))
             .padding([6, 12])
             .style(active_pill_button(st.tab == HostImportTab::SshConfig)),
         button(text("PuTTY .reg / CSV").size(12))
-            .on_press(TermiusModalMsg::ImportTab(HostImportTab::PuttyCsv))
+            .on_press(HostModalMsg::ImportTab(HostImportTab::PuttyCsv))
             .padding([6, 12])
             .style(active_pill_button(st.tab == HostImportTab::PuttyCsv)),
         button(
@@ -788,42 +875,44 @@ fn view_import_hosts<'a>(
             ]
             .align_y(alignment::Vertical::Center),
         )
-        .on_press(TermiusModalMsg::ImportTab(HostImportTab::Cloud))
+        .on_press(HostModalMsg::ImportTab(HostImportTab::Cloud))
         .padding([6, 12])
         .style(active_pill_button(st.tab == HostImportTab::Cloud)),
     ]
     .spacing(8);
 
-    let tab_body: Element<'a, TermiusModalMsg> = match st.tab {
-        HostImportTab::SshConfig => column![
-            row![
-                text_input("Path to ~/.ssh/config", &st.ssh_config_path)
-                    .on_input(TermiusModalMsg::ImportSshPath)
-                    .padding([7, 10])
+    let tab_body: Element<'a, HostModalMsg> = match st.tab {
+        HostImportTab::SshConfig => column![row![
+            text_input("Path to ~/.ssh/config", &st.ssh_config_path)
+                .on_input(HostModalMsg::ImportSshPath)
+                .padding([7, 10])
+                .size(12)
+                .style(dark_input),
+            button(text("Browse").size(12).color(TEXT_LIGHT))
+                .on_press(HostModalMsg::ImportBrowseSshPath)
+                .padding([7, 10])
+                .style(secondary_button),
+            button(text("Parse Hosts").size(12).color(Color::WHITE))
+                .on_press(HostModalMsg::ImportParseSshConfig)
+                .padding([7, 12])
+                .style(brand_button),
+            button(
+                text("Export Vault -> ssh_config")
                     .size(12)
-                    .style(dark_input),
-                button(text("Browse").size(12).color(TEXT_LIGHT))
-                    .on_press(TermiusModalMsg::ImportBrowseSshPath)
-                    .padding([7, 10])
-                    .style(secondary_button),
-                button(text("Parse Hosts").size(12).color(Color::WHITE))
-                    .on_press(TermiusModalMsg::ImportParseSshConfig)
-                    .padding([7, 12])
-                    .style(brand_button),
-                button(text("Export Vault -> ssh_config").size(12).color(TEXT_LIGHT))
-                    .on_press(TermiusModalMsg::ImportExportSshConfig)
-                    .padding([7, 12])
-                    .style(secondary_button),
-            ]
-            .spacing(6)
-            .align_y(alignment::Vertical::Center),
+                    .color(TEXT_LIGHT)
+            )
+            .on_press(HostModalMsg::ImportExportSshConfig)
+            .padding([7, 12])
+            .style(secondary_button),
         ]
+        .spacing(6)
+        .align_y(alignment::Vertical::Center),]
         .spacing(8)
         .into(),
         HostImportTab::PuttyCsv => column![
             row![
                 button(text("Load .reg or .csv File...").size(12).color(TEXT_LIGHT))
-                    .on_press(TermiusModalMsg::ImportBrowsePuttyCsv)
+                    .on_press(HostModalMsg::ImportBrowsePuttyCsv)
                     .padding([7, 12])
                     .style(secondary_button),
                 text(if st.putty_csv_path.is_empty() {
@@ -838,12 +927,12 @@ fn view_import_hosts<'a>(
             .align_y(alignment::Vertical::Center),
             row![
                 text_input("Paste CSV / PuTTY text...", &st.putty_text)
-                    .on_input(TermiusModalMsg::ImportPuttyText)
+                    .on_input(HostModalMsg::ImportPuttyText)
                     .padding([7, 10])
                     .size(12)
                     .style(dark_input),
                 button(text("Parse").size(12).color(Color::WHITE))
-                    .on_press(TermiusModalMsg::ImportParsePuttyCsv)
+                    .on_press(HostModalMsg::ImportParsePuttyCsv)
                     .padding([7, 12])
                     .style(brand_button),
             ]
@@ -853,42 +942,40 @@ fn view_import_hosts<'a>(
         .spacing(8)
         .into(),
         HostImportTab::Cloud => {
-            let mut cloud_col = column![
-                row![
-                    text("Provider:")
-                        .size(12)
-                        .color(TEXT_SECONDARY)
-                        .width(Length::Fixed(72.0)),
-                    pick_list(
-                        CloudProvider::ALL.to_vec(),
-                        Some(st.cloud_provider),
-                        TermiusModalMsg::ImportCloudProvider
-                    )
-                    .text_size(12)
-                    .padding([5, 10])
-                    .style(dark_pick_list),
-                    text_input("API Token (stored only in memory)", &st.cloud_token)
-                        .secure(true)
-                        .on_input(TermiusModalMsg::ImportCloudToken)
-                        .padding([7, 10])
-                        .size(12)
-                        .style(dark_input),
-                    button(
-                        text(if st.loading {
-                            "Fetching..."
-                        } else {
-                            "Fetch Hosts"
-                        })
-                        .size(12)
-                        .color(Color::WHITE),
-                    )
-                    .on_press_maybe((!st.loading).then_some(TermiusModalMsg::ImportFetchCloud))
-                    .padding([7, 12])
-                    .style(brand_button),
-                ]
-                .spacing(8)
-                .align_y(alignment::Vertical::Center),
+            let mut cloud_col = column![row![
+                text("Provider:")
+                    .size(12)
+                    .color(TEXT_SECONDARY)
+                    .width(Length::Fixed(72.0)),
+                pick_list(
+                    CloudProvider::ALL.to_vec(),
+                    Some(st.cloud_provider),
+                    HostModalMsg::ImportCloudProvider
+                )
+                .text_size(12)
+                .padding([5, 10])
+                .style(dark_pick_list),
+                text_input("API Token (stored only in memory)", &st.cloud_token)
+                    .secure(true)
+                    .on_input(HostModalMsg::ImportCloudToken)
+                    .padding([7, 10])
+                    .size(12)
+                    .style(dark_input),
+                button(
+                    text(if st.loading {
+                        "Fetching..."
+                    } else {
+                        "Fetch Hosts"
+                    })
+                    .size(12)
+                    .color(Color::WHITE),
+                )
+                .on_press_maybe((!st.loading).then_some(HostModalMsg::ImportFetchCloud))
+                .padding([7, 12])
+                .style(brand_button),
             ]
+            .spacing(8)
+            .align_y(alignment::Vertical::Center),]
             .spacing(8);
 
             if st.cloud_provider == CloudProvider::Tailscale {
@@ -899,7 +986,7 @@ fn view_import_hosts<'a>(
                             .color(TEXT_SECONDARY)
                             .width(Length::Fixed(72.0)),
                         text_input("- (default) or example.com", &st.cloud_tailnet)
-                            .on_input(TermiusModalMsg::ImportCloudTailnet)
+                            .on_input(HostModalMsg::ImportCloudTailnet)
                             .padding([6, 10])
                             .size(12)
                             .width(Length::Fixed(240.0))
@@ -938,7 +1025,7 @@ fn view_import_hosts<'a>(
         preview_col = preview_col.push(
             container(
                 row![
-                    checkbox(checked).on_toggle(move |v| TermiusModalMsg::ImportToggleRow(idx, v)),
+                    checkbox(checked).on_toggle(move |v| HostModalMsg::ImportToggleRow(idx, v)),
                     text(truncate_ellipsis(&host.name, 26))
                         .size(12)
                         .color(TEXT_PRIMARY)
@@ -973,11 +1060,11 @@ fn view_import_hosts<'a>(
             .color(TEXT_LIGHT)
             .width(Length::Fill),
             button(text("Select All").size(11).color(TEXT_LIGHT))
-                .on_press(TermiusModalMsg::ImportSelectAll(true))
+                .on_press(HostModalMsg::ImportSelectAll(true))
                 .padding([4, 8])
                 .style(secondary_button),
             button(text("None").size(11).color(TEXT_LIGHT))
-                .on_press(TermiusModalMsg::ImportSelectAll(false))
+                .on_press(HostModalMsg::ImportSelectAll(false))
                 .padding([4, 8])
                 .style(secondary_button),
         ]
@@ -989,7 +1076,7 @@ fn view_import_hosts<'a>(
         row![
             text("Target Group:").size(12).color(TEXT_SECONDARY),
             pick_list(group_choices, sel_group, |c| {
-                TermiusModalMsg::ImportTargetGroup((!c.id.is_empty()).then_some(c.id))
+                HostModalMsg::ImportTargetGroup((!c.id.is_empty()).then_some(c.id))
             })
             .text_size(12)
             .padding([5, 10])
@@ -1000,7 +1087,7 @@ fn view_import_hosts<'a>(
                     .size(13)
                     .color(Color::WHITE),
             )
-            .on_press_maybe((selected_count > 0).then_some(TermiusModalMsg::ImportCommit))
+            .on_press_maybe((selected_count > 0).then_some(HostModalMsg::ImportCommit))
             .padding([8, 16])
             .style(brand_button),
         ]
@@ -1018,7 +1105,7 @@ fn view_import_hosts<'a>(
     modal_shell("Import & Export Hosts", main.into(), 720.0)
 }
 
-fn view_snippet_vars<'a>(st: &'a SnippetVarsModalState) -> Element<'a, TermiusModalMsg> {
+fn view_snippet_vars<'a>(st: &'a SnippetVarsModalState) -> Element<'a, HostModalMsg> {
     let mut rendered = st.template.clone();
     for (k, v) in &st.vars {
         rendered = rendered.replace(&format!("{{{{{k}}}}}"), v);
@@ -1037,8 +1124,8 @@ fn view_snippet_vars<'a>(st: &'a SnippetVarsModalState) -> Element<'a, TermiusMo
                     .color(BRAND_400)
                     .width(Length::Fixed(140.0)),
                 text_input("Enter value...", val)
-                    .on_input(move |v| TermiusModalMsg::SnippetVarChanged(idx, v))
-                    .on_submit(TermiusModalMsg::SnippetVarRun)
+                    .on_input(move |v| HostModalMsg::SnippetVarChanged(idx, v))
+                    .on_submit(HostModalMsg::SnippetVarRun)
                     .padding([7, 10])
                     .size(13)
                     .style(dark_input),
@@ -1052,7 +1139,9 @@ fn view_snippet_vars<'a>(st: &'a SnippetVarsModalState) -> Element<'a, TermiusMo
         .push(
             container(
                 column![
-                    text("Rendered Command Preview").size(11).color(TEXT_SECONDARY),
+                    text("Rendered Command Preview")
+                        .size(11)
+                        .color(TEXT_SECONDARY),
                     text(rendered).size(12).color(GREEN_400),
                 ]
                 .spacing(4),
@@ -1064,7 +1153,7 @@ fn view_snippet_vars<'a>(st: &'a SnippetVarsModalState) -> Element<'a, TermiusMo
         .push(row![
             space().width(Length::Fill),
             button(text("Execute in Terminal").size(13).color(Color::WHITE))
-                .on_press(TermiusModalMsg::SnippetVarRun)
+                .on_press(HostModalMsg::SnippetVarRun)
                 .padding([8, 16])
                 .style(brand_button),
         ]);
@@ -1079,7 +1168,7 @@ fn view_snippet_vars<'a>(st: &'a SnippetVarsModalState) -> Element<'a, TermiusMo
 fn view_group_run<'a>(
     st: &'a GroupRunModalState,
     groups: &'a [HostGroup],
-) -> Element<'a, TermiusModalMsg> {
+) -> Element<'a, HostModalMsg> {
     let group_choices: Vec<OptionChoice> = std::iter::once(OptionChoice {
         id: String::new(),
         label: "(All Saved Hosts)".to_string(),
@@ -1148,7 +1237,7 @@ fn view_group_run<'a>(
         row![
             text("Target Group:").size(12).color(TEXT_SECONDARY),
             pick_list(group_choices, sel, |c| {
-                TermiusModalMsg::GroupRunGroupChanged((!c.id.is_empty()).then_some(c.id))
+                HostModalMsg::GroupRunGroupChanged((!c.id.is_empty()).then_some(c.id))
             })
             .text_size(12)
             .padding([5, 10])
@@ -1163,14 +1252,14 @@ fn view_group_run<'a>(
                 .size(12)
                 .color(Color::WHITE),
             )
-            .on_press_maybe((!st.running).then_some(TermiusModalMsg::GroupRunExecute))
+            .on_press_maybe((!st.running).then_some(HostModalMsg::GroupRunExecute))
             .padding([7, 14])
             .style(brand_button),
         ]
         .spacing(8)
         .align_y(alignment::Vertical::Center),
         text_input("Shell command to execute...", &st.command)
-            .on_input(TermiusModalMsg::GroupRunCommandChanged)
+            .on_input(HostModalMsg::GroupRunCommandChanged)
             .padding([8, 10])
             .size(13)
             .style(dark_input),
@@ -1185,4 +1274,46 @@ fn view_group_run<'a>(
     }
 
     modal_shell("Run Command Across Host Group", col.into(), 660.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_port_is_empty_a_port_or_an_error() {
+        assert_eq!(parse_group_port("  "), Ok(None));
+        assert_eq!(parse_group_port(" 2222 "), Ok(Some(2222)));
+        // These used to be saved as "no port" without a word.
+        for bad in ["0", "22a", "70000", "-1", "ssh"] {
+            assert!(parse_group_port(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_group_sets_no_port() {
+        // The box used to start at "22", which pinned every host of the
+        // group to 22 and made the field look like it did nothing.
+        assert_eq!(
+            parse_group_port(&GroupModalState::default().default_port),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn escape_drops_a_pending_delete_question_first() {
+        let mut m = HostModal::Group(GroupModalState {
+            confirm_delete: true,
+            ..Default::default()
+        });
+        assert!(m.cancel_pending_confirm());
+        assert!(!m.cancel_pending_confirm());
+
+        let mut m = HostModal::Identities(IdentitiesModalState {
+            confirm_delete: true,
+            ..Default::default()
+        });
+        assert!(m.cancel_pending_confirm());
+        assert!(!m.cancel_pending_confirm());
+    }
 }

@@ -11,6 +11,8 @@ pub struct LockScreenState {
     pub input: String,
     pub error: Option<String>,
     pub idle_locked: bool,
+    /// A passcode check is running off the UI thread.
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -37,7 +39,7 @@ pub fn view<'a>(st: &'a LockScreenState) -> Element<'a, LockScreenMsg> {
     let subtitle = if st.idle_locked {
         "Locked automatically after idle timeout."
     } else {
-        "Enter your master passcode to unlock Glyph."
+        "Enter your app lock passcode to unlock Glyph."
     };
 
     let mut card_col = column![
@@ -51,14 +53,15 @@ pub fn view<'a>(st: &'a LockScreenState) -> Element<'a, LockScreenMsg> {
         ]
         .align_y(alignment::Vertical::Center),
         space().height(12),
-        text("Glyph Vault Locked")
+        text("Glyph is locked")
             .size(20)
             .font(FONT_UI_BOLD)
             .color(TEXT_PRIMARY),
         space().height(4),
         text(subtitle).size(13).color(TEXT_SECONDARY),
         space().height(18),
-        text_input("Enter master passcode...", &st.input)
+        text_input("Enter app lock passcode...", &st.input)
+            .id(crate::ui::focus::LOCK_INPUT)
             .secure(true)
             .on_input(LockScreenMsg::InputChanged)
             .on_submit(LockScreenMsg::Submit)
@@ -82,15 +85,19 @@ pub fn view<'a>(st: &'a LockScreenState) -> Element<'a, LockScreenMsg> {
     card_col = card_col.push(space().height(16)).push(
         button(
             container(
-                text("Unlock Glyph")
-                    .size(14)
-                    .font(FONT_UI_BOLD)
-                    .color(Color::WHITE),
+                text(if st.busy {
+                    "Checking..."
+                } else {
+                    "Unlock Glyph"
+                })
+                .size(14)
+                .font(FONT_UI_BOLD)
+                .color(Color::WHITE),
             )
             .width(Length::Fill)
             .align_x(alignment::Horizontal::Center),
         )
-        .on_press(LockScreenMsg::Submit)
+        .on_press_maybe((!st.busy).then_some(LockScreenMsg::Submit))
         .padding([10, 16])
         .width(Length::Fill)
         .style(brand_button),

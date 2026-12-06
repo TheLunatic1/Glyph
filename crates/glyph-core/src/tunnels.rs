@@ -1,15 +1,15 @@
 pub use crate::models::TunnelDirection;
-use crate::ssh::SshSession;
+use crate::ssh::{open_direct_tcpip_channel, SharedHandle, SshSession};
 use anyhow::{anyhow, Context, Result};
-use russh::client;
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+
+const REMOTE_FORWARD_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +48,7 @@ impl SshSession {
         if host.is_empty() || remote_port == 0 {
             return Err(anyhow!("Remote host and non-zero remote port are required"));
         }
+        let handle = self.inner.handle()?;
 
         let listener = TcpListener::bind(("127.0.0.1", local_port))
             .await
@@ -77,9 +78,10 @@ impl SshSession {
             protocol: proto,
         };
 
-        let cancel = CancellationToken::new();
+        // A child of the session's close signal: the listener stops, and its port is
+        // released, when the tunnel is stopped or the session ends for any reason.
+        let cancel = self.inner.closed.child_token();
         let cancel_loop = cancel.clone();
-        let handle_arc = self.inner.handle.clone();
 
         let task = tokio::spawn(async move {
             loop {
@@ -89,17 +91,17 @@ impl SshSession {
                         let Ok((mut client_sock, _)) = accepted else {
                             break;
                         };
-                        let handle_clone = handle_arc.clone();
+                        if handle.is_closed() {
+                            break;
+                        }
+                        let handle = handle.clone();
                         let rh = host.clone();
                         let rp = remote_port;
                         let conn_cancel = cancel_loop.clone();
                         tokio::spawn(async move {
-                            let ch_res = {
-                                let guard = handle_clone.lock().await;
-                                match guard.as_ref() {
-                                    Some(h) => h.channel_open_direct_tcpip(&rh, rp as u32, "127.0.0.1", 0).await,
-                                    None => return,
-                                }
+                            let ch_res = tokio::select! {
+                                _ = conn_cancel.cancelled() => return,
+                                res = open_direct_tcpip_channel(&handle, &rh, rp) => res,
                             };
                             if let Ok(channel) = ch_res {
                                 let mut ssh_stream = channel.into_stream();
@@ -147,16 +149,14 @@ impl SshSession {
             return Err(anyhow!("Local target port must be non-zero"));
         }
 
-        let assigned = {
-            let guard = self.inner.handle.lock().await;
-            let handle = guard.as_ref().ok_or_else(|| anyhow!("Not connected"))?;
-            handle
-                .tcpip_forward(&bind_addr, remote_port as u32)
-                .await
-                .with_context(|| {
-                    format!("Remote SSH forwarding rejected for {bind_addr}:{remote_port}")
-                })?
-        };
+        let handle = self.inner.handle()?;
+        let assigned = tokio::time::timeout(
+            REMOTE_FORWARD_REQUEST_TIMEOUT,
+            handle.tcpip_forward(&bind_addr, remote_port as u32),
+        )
+        .await
+        .map_err(|_| anyhow!("Timed out asking the server to forward {bind_addr}:{remote_port}"))?
+        .with_context(|| format!("Remote SSH forwarding rejected for {bind_addr}:{remote_port}"))?;
         let actual_remote_port = if assigned == 0 {
             remote_port
         } else {
@@ -187,7 +187,7 @@ impl SshSession {
             id,
             ActiveTunnel {
                 info: info.clone(),
-                cancel: CancellationToken::new(),
+                cancel: self.inner.closed.child_token(),
                 task: None,
             },
         );
@@ -197,6 +197,7 @@ impl SshSession {
 
     /// Starts an RFC 1928 Dynamic SOCKS5 (`-D`) proxy server over SSH `direct-tcpip`.
     pub async fn start_dynamic_socks5_tunnel(&self, local_port: u16) -> Result<TunnelInfo> {
+        let handle = self.inner.handle()?;
         let listener = TcpListener::bind(("127.0.0.1", local_port))
             .await
             .with_context(|| format!("Failed to bind SOCKS5 port {local_port}"))?;
@@ -219,9 +220,8 @@ impl SshSession {
             protocol: "socks5".to_string(),
         };
 
-        let cancel = CancellationToken::new();
+        let cancel = self.inner.closed.child_token();
         let cancel_loop = cancel.clone();
-        let handle_arc = self.inner.handle.clone();
 
         let task = tokio::spawn(async move {
             loop {
@@ -231,10 +231,16 @@ impl SshSession {
                         let Ok((client_sock, _)) = accepted else {
                             break;
                         };
-                        let handle_clone = Arc::clone(&handle_arc);
+                        if handle.is_closed() {
+                            break;
+                        }
+                        let handle = handle.clone();
                         let conn_cancel = cancel_loop.clone();
                         tokio::spawn(async move {
-                            let _ = handle_socks5_client(client_sock, handle_clone, conn_cancel).await;
+                            tokio::select! {
+                                _ = conn_cancel.cancelled() => {},
+                                _ = handle_socks5_client(client_sock, handle) => {},
+                            }
                         });
                     }
                 }
@@ -272,10 +278,15 @@ impl SshSession {
                 .await
                 .remove(&active.info.remote_port)
             {
-                if let Some(handle) = self.inner.handle.lock().await.as_ref() {
-                    let _ = handle
-                        .cancel_tcpip_forward(&target.remote_bind_addr, target.remote_port as u32)
-                        .await;
+                if let Ok(handle) = self.inner.handle() {
+                    let _ = tokio::time::timeout(
+                        REMOTE_FORWARD_REQUEST_TIMEOUT,
+                        handle.cancel_tcpip_forward(
+                            &target.remote_bind_addr,
+                            target.remote_port as u32,
+                        ),
+                    )
+                    .await;
                 }
             }
         }
@@ -311,11 +322,9 @@ impl SshSession {
     }
 }
 
-async fn handle_socks5_client(
-    mut sock: tokio::net::TcpStream,
-    handle_arc: Arc<Mutex<Option<client::Handle<crate::ssh::GlyphHandler>>>>,
-    cancel: CancellationToken,
-) -> Result<()> {
+/// Serve one SOCKS5 client. The caller races this against the tunnel's cancellation
+/// token, so it is dropped (closing both sockets) when the tunnel or session stops.
+async fn handle_socks5_client(mut sock: tokio::net::TcpStream, handle: SharedHandle) -> Result<()> {
     // 1. Version + auth methods negotiation
     let mut head = [0u8; 2];
     sock.read_exact(&mut head).await?;
@@ -375,16 +384,7 @@ async fn handle_socks5_client(
     sock.read_exact(&mut port_buf).await?;
     let target_port = u16::from_be_bytes(port_buf);
 
-    let ch_res = {
-        let guard = handle_arc.lock().await;
-        match guard.as_ref() {
-            Some(h) => {
-                h.channel_open_direct_tcpip(&target_host, target_port as u32, "127.0.0.1", 0)
-                    .await
-            }
-            None => return Err(anyhow!("SSH session closed")),
-        }
-    };
+    let ch_res = open_direct_tcpip_channel(&handle, &target_host, target_port).await;
 
     let channel = match ch_res {
         Ok(c) => c,
@@ -399,9 +399,6 @@ async fn handle_socks5_client(
     sock.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
         .await?;
     let mut ssh_stream = channel.into_stream();
-    tokio::select! {
-        _ = cancel.cancelled() => {},
-        _ = tokio::io::copy_bidirectional(&mut sock, &mut ssh_stream) => {},
-    }
+    let _ = tokio::io::copy_bidirectional(&mut sock, &mut ssh_stream).await;
     Ok(())
 }

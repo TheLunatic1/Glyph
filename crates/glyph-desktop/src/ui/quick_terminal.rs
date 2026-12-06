@@ -140,6 +140,12 @@ impl QuickTerminalState {
         }
     }
 
+    /// True while keys typed in the window go to the terminal (then Tab is a
+    /// terminal key, not a way to move between inputs).
+    pub fn keys_to_terminal(&self) -> bool {
+        self.focused && !matches!(self.transport, QuickTransport::Disconnected)
+    }
+
     pub fn title(&self) -> String {
         match self.protocol {
             QuickProtocol::LocalShell => "Glyph — Local Terminal".to_string(),
@@ -246,6 +252,7 @@ fn active_pill_button(active: bool) -> impl Fn(&Theme, button::Status) -> button
 pub fn view<'a>(
     st: &'a QuickTerminalState,
     highlight_rules: &'a [CompiledHighlightRule],
+    keyboard_blocked: bool,
 ) -> Element<'a, QuickTerminalMsg> {
     let mut left_row = row![];
     #[cfg(target_os = "macos")]
@@ -670,7 +677,9 @@ pub fn view<'a>(
         font_size: st.font_size,
         font: FONT_MONO,
         bold_font: FONT_MONO_BOLD,
-        focused: st.focused,
+        italic_font: None,
+        // Not while a dialog, the palette or the log panel is open over it.
+        focused: st.focused && !keyboard_blocked,
         highlight_rules,
         highlights_enabled: st.highlights_enabled,
     })

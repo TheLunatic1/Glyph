@@ -14,14 +14,12 @@ pub const IBM_PLEX_SANS_MEDIUM: &[u8] =
     include_bytes!("../../../assets/fonts/IBMPlexSans-Medium.ttf");
 pub const IBM_PLEX_SANS_SEMIBOLD: &[u8] =
     include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf");
-pub const IBM_PLEX_SANS_BOLD: &[u8] =
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Bold.ttf");
+pub const IBM_PLEX_SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexSans-Bold.ttf");
 pub const IBM_PLEX_MONO_REGULAR: &[u8] =
     include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf");
 pub const IBM_PLEX_MONO_MEDIUM: &[u8] =
     include_bytes!("../../../assets/fonts/IBMPlexMono-Medium.ttf");
-pub const IBM_PLEX_MONO_BOLD: &[u8] =
-    include_bytes!("../../../assets/fonts/IBMPlexMono-Bold.ttf");
+pub const IBM_PLEX_MONO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexMono-Bold.ttf");
 
 pub const FONT_UI: Font = Font {
     family: Family::Name("IBM Plex Sans"),
@@ -30,7 +28,6 @@ pub const FONT_UI: Font = Font {
     style: iced::font::Style::Normal,
 };
 
-#[allow(dead_code)]
 pub const FONT_UI_MEDIUM: Font = Font {
     family: Family::Name("IBM Plex Sans"),
     weight: Weight::Medium,
@@ -249,7 +246,6 @@ pub fn glass_panel(_: &Theme) -> container::Style {
 }
 
 /// Crisp, zero-bleed card surface for dense multi-column grids.
-#[allow(dead_code)]
 pub fn grid_card(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(DARK_800)),

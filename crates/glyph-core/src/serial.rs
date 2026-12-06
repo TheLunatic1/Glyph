@@ -92,10 +92,14 @@ pub fn list_serial_ports() -> Vec<SerialPortSummary> {
 pub struct SerialSession;
 
 impl SerialSession {
-    pub fn open(cfg: &SerialConfig) -> Result<(SerialHandle, mpsc::UnboundedReceiver<SerialEvent>)> {
+    pub fn open(
+        cfg: &SerialConfig,
+    ) -> Result<(SerialHandle, mpsc::UnboundedReceiver<SerialEvent>)> {
         let port_name = cfg.port_name.trim();
         if port_name.is_empty() {
-            return Err(anyhow!("Select or enter a serial port (e.g. COM3 or /dev/ttyUSB0)"));
+            return Err(anyhow!(
+                "Select or enter a serial port (e.g. COM3 or /dev/ttyUSB0)"
+            ));
         }
 
         let data_bits = match cfg.data_bits {

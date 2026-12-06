@@ -120,6 +120,11 @@ pub struct SavedTunnelRule {
     pub protocol: String,
     #[serde(default)]
     pub auto_start: bool,
+    /// Remote (-R) rules only: the address the server is asked to listen on. Empty
+    /// means loopback, as in OpenSSH. Not written when empty, so rules saved by
+    /// older versions keep their exact shape.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bind_address: String,
 }
 
 fn default_tcp() -> String {
@@ -248,6 +253,9 @@ fn default_true() -> bool {
     true
 }
 
+/// App lock: a passcode screen in front of the app. It gates the user interface
+/// only. It does not encrypt anything and is not part of the vault key, which is
+/// held by the OS keychain.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppLockConfig {
@@ -257,6 +265,30 @@ pub struct AppLockConfig {
     pub password_hash: Option<String>,
     #[serde(default)]
     pub idle_timeout_mins: u32,
+    /// Consecutive wrong passcodes since the last successful unlock.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub failed_attempts: u32,
+    /// Unix time in milliseconds before which further attempts are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_not_before_ms: Option<i64>,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Result of one app-lock passcode attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppLockAttempt {
+    Unlocked,
+    /// Wrong passcode. `retry_after_secs` is non-zero once attempts are being delayed.
+    Wrong {
+        retry_after_secs: u64,
+    },
+    /// Too many wrong passcodes; this attempt was not checked.
+    Throttled {
+        retry_after_secs: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -293,6 +325,10 @@ pub struct SyncConfig {
     pub encrypted_webdav_password: Option<String>,
     #[serde(default)]
     pub last_sync_at: Option<String>,
+    /// Permit a plain `http://` WebDAV endpoint, which sends the WebDAV password
+    /// unencrypted. Off unless the user opts in (for example for a NAS on a trusted LAN).
+    #[serde(default)]
+    pub allow_insecure_http: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -302,6 +338,11 @@ pub struct SyncMergeStats {
     pub identities_added: usize,
     pub packages_added: usize,
     pub keys_added: usize,
+    pub secrets_added: usize,
+    /// Local records replaced by a newer remote version (all record types).
+    pub records_updated: usize,
+    /// Local records removed because they were deleted on another device.
+    pub records_deleted: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,7 +375,8 @@ pub struct ServerEntry {
     #[serde(default)]
     pub tags: Vec<String>,
 
-    // v3 Termius-parity extended fields
+    // v3 groups, identities, connection options, saved tunnels and auto-logging
+    // (all default when absent)
     #[serde(default)]
     pub group_id: Option<String>,
     #[serde(default)]
@@ -484,7 +526,9 @@ impl Default for ServerConfigInput {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Fully resolved connection settings, including decrypted credentials.
+/// `Debug` is implemented by hand so the secrets cannot reach a log through `{:?}`.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionConfig {
     pub host: String,
@@ -505,6 +549,35 @@ pub struct ConnectionConfig {
     pub env_vars: Vec<(String, String)>,
     #[serde(default)]
     pub port_knock: Vec<PortKnockStep>,
+}
+
+impl std::fmt::Debug for ConnectionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn redacted(v: &Option<String>) -> &'static str {
+            if v.is_some() {
+                "<redacted>"
+            } else {
+                "None"
+            }
+        }
+        let env_names: Vec<&str> = self.env_vars.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("ConnectionConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &redacted(&self.password))
+            .field("private_key_path", &self.private_key_path)
+            .field("private_key_pem", &redacted(&self.private_key_pem))
+            .field("passphrase", &redacted(&self.passphrase))
+            .field("auth_method", &self.auth_method)
+            .field("zerotier", &self.zerotier)
+            .field("proxy_jump", &self.proxy_jump)
+            .field("forward_agent", &self.forward_agent)
+            .field("keepalive_secs", &self.keepalive_secs)
+            .field("env_vars", &env_names)
+            .field("port_knock_steps", &self.port_knock.len())
+            .finish()
+    }
 }
 
 impl Default for ConnectionConfig {
@@ -600,10 +673,7 @@ pub struct KnownHostEntry {
 pub enum HostKeyStatus {
     Trusted,
     Unknown,
-    Mismatch {
-        expected: String,
-        actual: String,
-    },
+    Mismatch { expected: String, actual: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

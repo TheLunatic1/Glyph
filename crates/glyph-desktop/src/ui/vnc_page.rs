@@ -6,9 +6,7 @@ use crate::theme::{
 };
 use crate::ui::icons;
 use glyph_vnc::{vnc_viewport, VncClientHandle, VncFrame, VncUiEvent};
-use iced::widget::{
-    button, column, container, row, scrollable, space, text, text_input,
-};
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{alignment, Background, Border, Color, Element, Length};
 use std::sync::Arc;
 
@@ -69,7 +67,9 @@ pub enum VncPageMsg {
     Viewport(VncUiEvent),
 }
 
-pub fn view<'a>(st: &'a VncPageState) -> Element<'a, VncPageMsg> {
+/// `keyboard_blocked`: a dialog or the palette is open over the page, so keys
+/// must not be sent to the remote desktop.
+pub fn view<'a>(st: &'a VncPageState, keyboard_blocked: bool) -> Element<'a, VncPageMsg> {
     let header = row![
         container(icons::monitor(20.0, BRAND_400))
             .padding(10)
@@ -167,10 +167,13 @@ pub fn view<'a>(st: &'a VncPageState) -> Element<'a, VncPageMsg> {
                 .padding([7, 12])
                 .style(secondary_button)
                 .on_press(VncPageMsg::SendLocalClipboard),
-                button(icons::refresh_cw(14.0, TEXT_LIGHT))
-                    .padding([7, 10])
-                    .style(secondary_button)
-                    .on_press(VncPageMsg::RefreshFrame),
+                crate::ui::hint::tip(
+                    button(icons::refresh_cw(14.0, TEXT_LIGHT))
+                        .padding([7, 10])
+                        .style(secondary_button)
+                        .on_press(VncPageMsg::RefreshFrame),
+                    "Redraw the remote screen",
+                ),
                 space().width(Length::Fill),
                 button(
                     row![
@@ -236,14 +239,21 @@ pub fn view<'a>(st: &'a VncPageState) -> Element<'a, VncPageMsg> {
                     .size(13)
                     .width(Length::FillPortion(2))
                     .style(dark_input),
-                button(if st.show_password {
-                    icons::eye_off(14.0, TEXT_SECONDARY)
-                } else {
-                    icons::eye(14.0, TEXT_SECONDARY)
-                })
-                .padding([8, 10])
-                .style(secondary_button)
-                .on_press(VncPageMsg::ToggleShowPassword),
+                crate::ui::hint::tip(
+                    button(if st.show_password {
+                        icons::eye_off(14.0, TEXT_SECONDARY)
+                    } else {
+                        icons::eye(14.0, TEXT_SECONDARY)
+                    })
+                    .padding([8, 10])
+                    .style(secondary_button)
+                    .on_press(VncPageMsg::ToggleShowPassword),
+                    if st.show_password {
+                        "Hide password"
+                    } else {
+                        "Show password"
+                    },
+                ),
                 if st.connecting {
                     connect_btn
                 } else {
@@ -295,7 +305,8 @@ pub fn view<'a>(st: &'a VncPageState) -> Element<'a, VncPageMsg> {
     }
 
     let viewport_box: Element<'a, VncPageMsg> = if let Some(frame) = &st.frame {
-        let canvas_el = vnc_viewport(frame, st.fit_to_window, st.focused).map(VncPageMsg::Viewport);
+        let canvas_el = vnc_viewport(frame, st.fit_to_window, st.focused && !keyboard_blocked)
+            .map(VncPageMsg::Viewport);
         if st.fit_to_window {
             container(canvas_el)
                 .width(Length::Fill)

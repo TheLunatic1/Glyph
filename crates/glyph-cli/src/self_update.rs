@@ -2,16 +2,17 @@ use anyhow::{anyhow, bail, Context, Result};
 use directories::{BaseDirs, ProjectDirs};
 use flate2::read::GzDecoder;
 use glyph_core::mcp_config::{
-    auto_install_mcp_client, detect_client_status, resolve_mcp_binary_path, scan_mcp_clients,
-    McpClientId, McpClientStatus,
+    auto_install_mcp_client, build_config_snippet, client_format, detect_client_status,
+    resolve_mcp_binary_path, scan_mcp_clients, McpClientId, McpClientStatus,
 };
 use glyph_core::ui_prefs::{
     default_install_bin_dir, read_ui_launch_mode, resolve_desktop_binary_path, spawn_desktop_gui,
     write_ui_launch_mode, UiLaunchMode,
 };
 use glyph_core::updater::{
-    download_named_release_asset, fetch_latest_release, is_newer_version, select_cli_update_asset,
-    select_desktop_update_asset_for, ReleaseAsset, ReleaseInfo, UpdateInstallKind,
+    create_private_staging_dir, download_named_release_asset, fetch_latest_release,
+    is_newer_version, select_cli_update_asset, select_desktop_update_asset_for,
+    verify_downloaded_update, ReleaseAsset, ReleaseInfo, UpdateInstallKind,
 };
 use glyph_core::zerotier;
 use std::fs;
@@ -31,8 +32,10 @@ fn find_installed_desktop_path() -> Option<PathBuf> {
     resolve_desktop_binary_path()
 }
 
-fn temp_update_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("glyph-cli-upd-{}", std::process::id()))
+/// A new directory with a random name that only this user can enter. A predictable name under
+/// a shared `/tmp` could be created in advance by another local user.
+fn temp_update_dir() -> Result<PathBuf> {
+    create_private_staging_dir()
 }
 
 fn print_progress(label: &str, pct: u8, bytes: u64, total: u64, bps: f64) {
@@ -60,19 +63,35 @@ async fn download_asset_with_tty_progress(
         install_kind,
         dest_dir,
         CancellationToken::new(),
-        move |p| print_progress(&label, p.percent, p.downloaded_bytes, p.total_bytes, p.bytes_per_sec),
+        move |p| {
+            print_progress(
+                &label,
+                p.percent,
+                p.downloaded_bytes,
+                p.total_bytes,
+                p.bytes_per_sec,
+            )
+        },
     )
     .await?;
     eprintln!();
-    if dl.sha256_verified {
-        println!("Verified SHA-256 for {}: {}", dl.asset_name, dl.sha256_hex);
-    } else {
-        println!(
-            "Downloaded {} (SHA-256: {}, checksum manifest absent).",
-            dl.asset_name, dl.sha256_hex
+    if !dl.sha256_verified {
+        bail!(
+            "{} was not checked against the release's SHA256SUMS.txt; refusing to install it.",
+            dl.asset_name
         );
     }
+    println!(
+        "SHA-256 of {} matches the release checksum file: {}",
+        dl.asset_name, dl.sha256_hex
+    );
     Ok(dl)
+}
+
+/// Re-hashes the downloaded file where it lies on disk, right before its contents are unpacked
+/// or copied into place.
+fn verify_before_install(dl: &glyph_core::updater::DownloadedUpdate) -> Result<()> {
+    verify_downloaded_update(dl).with_context(|| format!("Not installing {}", dl.asset_name))
 }
 
 fn confirm_yes(prompt: &str) -> Result<bool> {
@@ -84,7 +103,11 @@ fn confirm_yes(prompt: &str) -> Result<bool> {
     Ok(ans == "y" || ans == "yes")
 }
 
-fn extract_tar_gz_matching<F>(archive_path: &Path, stage_dir: &Path, mut want: F) -> Result<Vec<PathBuf>>
+fn extract_tar_gz_matching<F>(
+    archive_path: &Path,
+    stage_dir: &Path,
+    mut want: F,
+) -> Result<Vec<PathBuf>>
 where
     F: FnMut(&str) -> bool,
 {
@@ -108,7 +131,13 @@ where
             continue;
         }
         let out_path = stage_dir.join(fname);
-        let mut out_file = fs::File::create(&out_path)?;
+        // The stage directory is new and private; `create_new` also refuses to write through
+        // anything already there (a symlink, or a second archive entry with the same name).
+        let mut out_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out_path)
+            .with_context(|| format!("Failed creating {}", out_path.display()))?;
         io::copy(&mut entry, &mut out_file)?;
         out_file.sync_all()?;
         extracted.push(out_path);
@@ -125,10 +154,7 @@ fn install_binary_atomic(src: &Path, dst: &Path) -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-        let name = dst
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("glyph");
+        let name = dst.file_name().and_then(|s| s.to_str()).unwrap_or("glyph");
         let tmp = parent.join(format!(".{name}.new.{}", std::process::id()));
         fs::copy(src, &tmp)?;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
@@ -148,7 +174,8 @@ fn install_binary_atomic(src: &Path, dst: &Path) -> Result<()> {
                 )
             })?;
         }
-        fs::copy(src, dst).with_context(|| format!("Failed copying binary to {}", dst.display()))?;
+        fs::copy(src, dst)
+            .with_context(|| format!("Failed copying binary to {}", dst.display()))?;
         Ok(())
     }
 }
@@ -230,9 +257,9 @@ pub fn cmd_version() -> Result<()> {
     }
     match find_installed_desktop_path() {
         Some(p) => println!("  Desktop binary: {}", p.display()),
-        None => println!(
-            "  Desktop binary: Not installed (run `glyph-cli desktop install` to add GUI)"
-        ),
+        None => {
+            println!("  Desktop binary: Not installed (run `glyph-cli desktop install` to add GUI)")
+        }
     }
     println!("  Default launch: {}", read_ui_launch_mode().label());
     if let Some(nid) = zerotier::local_node_id_if_known() {
@@ -256,13 +283,19 @@ pub async fn cmd_update(
 
     if check_only {
         if newer {
-            println!("Update available: {} (current: v{APP_VERSION})", release.version);
+            println!(
+                "Update available: {} (current: v{APP_VERSION})",
+                release.version
+            );
             if !release.release_notes.is_empty() {
                 println!("\n{}", release.release_notes);
             }
-            println!("\nRun `glyph update` to download, verify SHA-256, and install.");
+            println!("\nRun `glyph update` to download, check the SHA-256, and install.");
         } else {
-            println!("Glyph v{APP_VERSION} is already up to date (latest: {}).", release.version);
+            println!(
+                "Glyph v{APP_VERSION} is already up to date (latest: {}).",
+                release.version
+            );
         }
         return Ok(());
     }
@@ -271,7 +304,10 @@ pub async fn cmd_update(
     let should_update_desktop = !cli_only && (install_desktop || existing_desktop.is_some());
 
     if !newer && !install_desktop {
-        println!("Glyph v{APP_VERSION} is already up to date (latest: {}).", release.version);
+        println!(
+            "Glyph v{APP_VERSION} is already up to date (latest: {}).",
+            release.version
+        );
         return Ok(());
     }
 
@@ -282,7 +318,7 @@ pub async fn cmd_update(
             "CLI (`glyph`)"
         };
         if !confirm_yes(&format!(
-            "Install Glyph {} ({scope}) with SHA-256 verification?",
+            "Install Glyph {} ({scope})? The download is checked against the release's SHA-256 file; releases are not signed.",
             release.version
         ))? {
             println!("Update cancelled.");
@@ -290,7 +326,7 @@ pub async fn cmd_update(
         }
     }
 
-    let tmp_dir = temp_update_dir();
+    let tmp_dir = temp_update_dir()?;
     let stage_dir = tmp_dir.join("stage");
 
     let res: Result<()> = async {
@@ -314,6 +350,7 @@ pub async fn cmd_update(
         } else {
             "glyph-cli"
         };
+        verify_before_install(&dl)?;
         let new_cli = if cli_asset.name.ends_with(".exe") {
             dl.file_path.clone()
         } else {
@@ -332,8 +369,8 @@ pub async fn cmd_update(
                 })?
         };
 
-        let target_cli = std::env::current_exe()
-            .unwrap_or_else(|_| default_bin_dir().join(cli_bin_name));
+        let target_cli =
+            std::env::current_exe().unwrap_or_else(|_| default_bin_dir().join(cli_bin_name));
         install_binary_atomic(&new_cli, &target_cli)?;
         println!("Updated `{cli_bin_name}` at {}", target_cli.display());
 
@@ -359,19 +396,14 @@ async fn install_desktop_from_release(
     tmp_dir: &Path,
 ) -> Result<()> {
     let os = std::env::consts::OS;
-    let (asset, kind) = select_desktop_update_asset_for(
-        &release.assets,
-        os,
-        false,
-        true,
-        prefer_appimage,
-        false,
-    )
-    .ok_or_else(|| anyhow!("No desktop package found in {} for {os}", release.tag_name))?;
+    let (asset, kind) =
+        select_desktop_update_asset_for(&release.assets, os, false, true, prefer_appimage, false)
+            .ok_or_else(|| anyhow!("No desktop package found in {} for {os}", release.tag_name))?;
 
     let dl = download_asset_with_tty_progress(release, &asset, kind, tmp_dir).await?;
     let bin_dir = default_bin_dir();
     fs::create_dir_all(&bin_dir)?;
+    verify_before_install(&dl)?;
 
     match os {
         "linux" => {
@@ -379,7 +411,10 @@ async fn install_desktop_from_release(
                 let target_appimage = bin_dir.join("Glyph.AppImage");
                 install_binary_atomic(&dl.file_path, &target_appimage)?;
                 install_linux_desktop_entry(&target_appimage, None)?;
-                println!("Installed Glyph Desktop AppImage to {}", target_appimage.display());
+                println!(
+                    "Installed Glyph Desktop AppImage to {}",
+                    target_appimage.display()
+                );
             } else {
                 let desktop_stage = tmp_dir.join("desktop_stage");
                 let extracted = extract_archive_binaries(
@@ -427,8 +462,20 @@ async fn install_desktop_from_release(
             }
         }
         "macos" => {
-            println!("Downloaded macOS package to {}", dl.file_path.display());
-            println!("Open it or copy Glyph.app to /Applications (`open \"{}\"`).", dl.file_path.display());
+            // The staging directory is deleted when this command returns, so hand the package
+            // over somewhere that lasts.
+            let keep_dir = directories::UserDirs::new()
+                .and_then(|u| u.download_dir().map(Path::to_path_buf))
+                .unwrap_or_else(|| bin_dir.clone());
+            fs::create_dir_all(&keep_dir)?;
+            let kept = keep_dir.join(&dl.asset_name);
+            fs::copy(&dl.file_path, &kept)
+                .with_context(|| format!("Failed saving package to {}", kept.display()))?;
+            println!("Downloaded macOS package to {}", kept.display());
+            println!(
+                "Open it or copy Glyph.app to /Applications (`open \"{}\"`).",
+                kept.display()
+            );
         }
         _ => bail!("Desktop install from CLI is not supported on {os}"),
     }
@@ -456,7 +503,7 @@ fn install_linux_desktop_entry(exec_bin: &Path, icon_src: Option<&Path>) -> Resu
 
     let desktop_file = apps_dir.join("glyph.desktop");
     let content = format!(
-        "[Desktop Entry]\nType=Application\nName=Glyph\nComment=Pure-Rust SSH, SFTP, ZeroTier & Server Suite\nExec=\"{}\"\n{}\nCategories=Utility;Development;Network;\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=Glyph\nComment=SSH, SFTP, ZeroTier & Server Suite\nExec=\"{}\"\n{}\nCategories=Utility;Development;Network;\nTerminal=false\n",
         exec_bin.display(),
         icon_line
     );
@@ -473,7 +520,7 @@ fn install_linux_desktop_entry(_exec_bin: &Path, _icon_src: Option<&Path>) -> Re
 pub async fn cmd_desktop_install(appimage: bool) -> Result<()> {
     let release = fetch_latest_release(GLYPH_REPO, None).await?;
     println!("Installing Glyph Desktop {}...", release.version);
-    let tmp_dir = temp_update_dir();
+    let tmp_dir = temp_update_dir()?;
     let res = install_desktop_from_release(&release, appimage, &tmp_dir).await;
     let _ = fs::remove_dir_all(&tmp_dir);
     res
@@ -498,7 +545,9 @@ pub fn cmd_mode(target: Option<String>) -> Result<()> {
     let mode = match raw.trim().to_ascii_lowercase().as_str() {
         "gui" | "desktop" | "ui" => UiLaunchMode::DesktopGui,
         "tui" | "cli" | "terminal" => UiLaunchMode::TerminalTui,
-        other => bail!("Unknown mode \"{other}\". Choose `gui` (Desktop GUI) or `tui` (Terminal TUI)."),
+        other => {
+            bail!("Unknown mode \"{other}\". Choose `gui` (Desktop GUI) or `tui` (Terminal TUI).")
+        }
     };
 
     let path = write_ui_launch_mode(mode)?;
@@ -532,7 +581,13 @@ pub fn cmd_uninstall(desktop: bool, all: bool, yes: bool, purge_data: bool) -> R
     let mut removed_any = false;
 
     if remove_desktop {
-        for name in ["glyph-desktop", "Glyph.AppImage", "glyph-mcp", "Glyph.exe", "glyph-mcp.exe"] {
+        for name in [
+            "glyph-desktop",
+            "Glyph.AppImage",
+            "glyph-mcp",
+            "Glyph.exe",
+            "glyph-mcp.exe",
+        ] {
             let p = bin_dir.join(name);
             if p.is_file() && fs::remove_file(&p).is_ok() {
                 println!("Removed {}", p.display());
@@ -592,7 +647,12 @@ pub fn cmd_uninstall(desktop: bool, all: bool, yes: bool, purge_data: bool) -> R
         if let Some(proj) = ProjectDirs::from("com", "glyph", "Glyph") {
             let data_dir = proj.data_local_dir();
             if data_dir.exists() {
-                if yes || confirm_yes(&format!("PERMANENTLY delete all Vault & ZeroTier data at {}?", data_dir.display()))? {
+                if yes
+                    || confirm_yes(&format!(
+                        "PERMANENTLY delete all Vault & ZeroTier data at {}?",
+                        data_dir.display()
+                    ))?
+                {
                     fs::remove_dir_all(data_dir)?;
                     println!("Purged Vault data directory {}", data_dir.display());
                 } else {
@@ -651,7 +711,12 @@ pub fn cmd_mcp_status() -> Result<()> {
             McpClientStatus::NotConfigured => "Not configured",
             McpClientStatus::NotInstalled => "Client directory absent",
         };
-        println!("  {:<20} {:<24} {}", c.name, status, c.config_path.display());
+        println!(
+            "  {:<20} {:<24} {}",
+            c.name,
+            status,
+            c.config_path.display()
+        );
     }
     Ok(())
 }
@@ -690,9 +755,28 @@ pub fn cmd_mcp_install(client_query: &str) -> Result<()> {
     }
 
     let mcp_bin = find_mcp_binary();
+    let mut failed = Vec::new();
     for id in targets {
-        let cfg_path = auto_install_mcp_client(id, &mcp_bin)?;
-        println!("Configured {} at {}", id.display_name(), cfg_path.display());
+        match auto_install_mcp_client(id, &mcp_bin) {
+            Ok(cfg_path) => {
+                println!("Configured {} at {}", id.display_name(), cfg_path.display());
+            }
+            Err(e) => {
+                // The client's file was not touched; show what to paste instead.
+                eprintln!("Skipped {}: {e:#}", id.display_name());
+                eprintln!(
+                    "Entry to add by hand:\n{}",
+                    build_config_snippet(client_format(id), None, &mcp_bin)
+                );
+                failed.push(id.display_name());
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "Could not configure: {}. Their config files were left unchanged.",
+            failed.join(", ")
+        );
     }
     Ok(())
 }

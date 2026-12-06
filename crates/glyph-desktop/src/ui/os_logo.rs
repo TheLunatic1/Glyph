@@ -1,6 +1,4 @@
-use crate::theme::{
-    rgba, BRAND_400, DARK_700, DARK_800, DARK_900, FONT_UI_BOLD,
-};
+use crate::theme::{rgba, BRAND_400, DARK_700, DARK_800, DARK_900, FONT_UI_BOLD};
 use iced::widget::{container, image, text};
 use iced::{alignment, Border, Color, Element, Length};
 use resvg::tiny_skia;
@@ -192,7 +190,9 @@ fn normalize_fetched_svg(slug: &str, bytes: Vec<u8>) -> Vec<u8> {
     if slug == "apple" {
         if let Ok(text) = std::str::from_utf8(&bytes) {
             if !text.contains("fill=") {
-                return text.replacen("<svg", r##"<svg fill="#E5E7EB""##, 1).into_bytes();
+                return text
+                    .replacen("<svg", r##"<svg fill="#E5E7EB""##, 1)
+                    .into_bytes();
             }
         }
     }
@@ -200,7 +200,10 @@ fn normalize_fetched_svg(slug: &str, bytes: Vec<u8>) -> Vec<u8> {
 }
 
 /// Returns a Devicons slug if the OS icon isn't already in memory/disk cache and hasn't been attempted yet.
-pub fn needs_fetch(os: &str) -> Option<String> {
+///
+/// With `allow_network` false, an icon already saved on disk is still loaded, but
+/// nothing is reported as needing a download.
+pub fn needs_fetch(os: &str, allow_network: bool) -> Option<String> {
     let slug = devicon_slug(os)?;
     {
         let store = FETCHED_SVGS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -215,6 +218,9 @@ pub fn needs_fetch(os: &str) -> Option<String> {
         if let Ok(mut guard) = store.lock() {
             guard.insert(slug, disk_bytes);
         }
+        return None;
+    }
+    if !allow_network {
         return None;
     }
 
@@ -332,7 +338,11 @@ fn bundled_svg(os_lower: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn cached_raster_handle(cache_key: &str, svg_bytes: &[u8], target_px: u32) -> Option<image::Handle> {
+fn cached_raster_handle(
+    cache_key: &str,
+    svg_bytes: &[u8],
+    target_px: u32,
+) -> Option<image::Handle> {
     let key = (cache_key.to_string(), target_px);
     {
         let failed = RASTER_FAILED_SVGS.get_or_init(|| Mutex::new(HashSet::new()));

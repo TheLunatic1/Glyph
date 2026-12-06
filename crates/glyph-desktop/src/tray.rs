@@ -21,7 +21,11 @@ pub struct TrayManager {
 
 impl TrayManager {
     pub fn init(servers: &[ServerSummary]) -> Option<Self> {
-        let img = image::load_from_memory(LOGO_PNG).ok()?.resize(32, 32, image::imageops::FilterType::Lanczos3);
+        let img = image::load_from_memory(LOGO_PNG).ok()?.resize(
+            32,
+            32,
+            image::imageops::FilterType::Lanczos3,
+        );
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
         let icon = Icon::from_rgba(rgba.into_raw(), w, h).ok()?;
@@ -85,6 +89,12 @@ impl TrayManager {
     pub fn update_servers(&mut self, servers: &[ServerSummary]) {
         while self.servers_submenu.remove_at(0).is_some() {}
         populate_submenu(&self.servers_submenu, servers, &self.menu_to_server);
+    }
+
+    /// While the app lock is on, the server list cannot be opened from the tray:
+    /// it would show host names and start connections with stored credentials.
+    pub fn set_locked(&self, locked: bool) {
+        self.servers_submenu.set_enabled(!locked);
     }
 
     pub fn drain_commands(&self) -> Vec<TrayCommand> {

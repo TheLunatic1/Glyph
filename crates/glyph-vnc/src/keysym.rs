@@ -58,9 +58,13 @@ pub fn iced_key_to_keysym(key: &Key, text: Option<&str>) -> Option<u32> {
             _ => None,
         },
         Key::Character(s) => {
-            let ch = text
+            // With Ctrl held the event text is a control character (Ctrl+C gives "\x03"),
+            // which has no keysym. The remote side must see the letter key itself, with
+            // Ctrl sent separately as a modifier key.
+            let printable = text
                 .and_then(|t| t.chars().next())
-                .or_else(|| s.chars().next())?;
+                .filter(|c| !c.is_control());
+            let ch = printable.or_else(|| s.chars().next())?;
             char_to_keysym(ch)
         }
         _ => None,
@@ -97,5 +101,47 @@ mod tests {
             Some(b'a' as u32)
         );
         assert_eq!(char_to_keysym('€'), Some(0x0100_20AC));
+    }
+
+    #[test]
+    fn ctrl_letter_combinations_map_to_the_letter_key() {
+        // Iced reports the text of Ctrl+<letter> as the control character.
+        for (letter, control) in [("c", "\x03"), ("v", "\x16"), ("a", "\x01"), ("z", "\x1a")] {
+            assert_eq!(
+                iced_key_to_keysym(&Key::Character(letter.into()), Some(control)),
+                Some(letter.as_bytes()[0] as u32),
+                "Ctrl+{letter}"
+            );
+        }
+        // Ctrl+[ produces ESC as text; the key is still '['.
+        assert_eq!(
+            iced_key_to_keysym(&Key::Character("[".into()), Some("\x1b")),
+            Some(b'[' as u32)
+        );
+        // No text at all (key release, or a platform that sends none).
+        assert_eq!(
+            iced_key_to_keysym(&Key::Character("c".into()), None),
+            Some(b'c' as u32)
+        );
+        assert_eq!(
+            iced_key_to_keysym(&Key::Named(Named::Control), None),
+            Some(KEYSYM_CTRL_L)
+        );
+    }
+
+    #[test]
+    fn shifted_and_composed_text_wins_over_the_base_key() {
+        assert_eq!(
+            iced_key_to_keysym(&Key::Character("a".into()), Some("A")),
+            Some(b'A' as u32)
+        );
+        assert_eq!(
+            iced_key_to_keysym(&Key::Character("1".into()), Some("!")),
+            Some(b'!' as u32)
+        );
+        assert_eq!(
+            iced_key_to_keysym(&Key::Character("e".into()), Some("é")),
+            Some(0xE9)
+        );
     }
 }

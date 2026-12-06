@@ -7,7 +7,7 @@ fn main() {
         res.set("ProductName", "Glyph");
         res.set(
             "FileDescription",
-            "Glyph — Pure Rust SSH, SFTP, Telemetry, VNC & MCP Client",
+            "Glyph — SSH, SFTP, telemetry, VNC & MCP client",
         );
         res.set("CompanyName", "TheLunatic1 (Salman Toha)");
         res.compile()

@@ -62,48 +62,83 @@ pub struct UpdateDownloadProgress {
     pub bytes_per_sec: f64,
 }
 
-/// Completed, optionally checksum-verified release download ready for installation.
+/// Completed release download whose SHA-256 matched the release's checksum manifest.
 #[derive(Debug, Clone)]
 pub struct DownloadedUpdate {
     pub version: String,
     pub tag_name: String,
     pub asset_name: String,
     pub file_path: PathBuf,
+    /// Digest that matched `SHA256SUMS.txt`; re-checked against the file before installing.
     pub sha256_hex: String,
+    /// Always `true` for values produced by this module: a download without a matching
+    /// manifest entry is an error, not an unverified success.
     pub sha256_verified: bool,
     pub install_kind: UpdateInstallKind,
 }
 
-fn parse_semver(raw: &str) -> Option<([u64; 3], bool, String)> {
+/// `major.minor.patch` plus the dot-separated pre-release identifiers (empty for a release).
+fn parse_semver(raw: &str) -> Option<([u64; 3], Vec<String>)> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let (core, pre) = match trimmed.split_once('-') {
-        Some((c, p)) => (c, Some(p.to_string())),
-        None => (trimmed, None),
+    // Build metadata (`+...`) never takes part in precedence (semver.org, item 10).
+    let without_build = trimmed.split_once('+').map_or(trimmed, |(v, _)| v);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
     };
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next().unwrap_or("0").parse().ok()?;
     let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some(([major, minor, patch], pre.is_none(), pre.unwrap_or_default()))
+    let pre = match pre {
+        Some(p) if p.is_empty() || p.split('.').any(str::is_empty) => return None,
+        Some(p) => p.split('.').map(str::to_string).collect(),
+        None => Vec::new(),
+    };
+    Some(([major, minor, patch], pre))
+}
+
+/// Pre-release precedence per semver.org item 11: a release outranks any pre-release;
+/// identifiers compare left to right, numeric ones as numbers and below alphanumeric ones;
+/// when all shared identifiers are equal the longer list is the newer one.
+fn compare_prerelease(a: &[String], b: &[String]) -> Ordering {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        (false, false) => {}
+    }
+    for (x, y) in a.iter().zip(b) {
+        let numeric = |s: &str| {
+            (!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+                .then(|| s.trim_start_matches('0').to_string())
+        };
+        let ord = match (numeric(x), numeric(y)) {
+            // Compare as numbers without parsing, so very long identifiers cannot overflow.
+            (Some(n), Some(m)) => n.len().cmp(&m.len()).then_with(|| n.cmp(&m)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => x.cmp(y),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 /// Returns `true` if `latest` represents a strictly newer semver than `current`.
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
-    let Some((c_nums, c_stable, c_pre)) = parse_semver(current) else {
+    let Some((c_nums, c_pre)) = parse_semver(current) else {
         return false;
     };
-    let Some((l_nums, l_stable, l_pre)) = parse_semver(latest) else {
+    let Some((l_nums, l_pre)) = parse_semver(latest) else {
         return false;
     };
-    match l_nums.cmp(&c_nums) {
-        Ordering::Greater => true,
-        Ordering::Less => false,
-        Ordering::Equal => match (l_stable, c_stable) {
-            (true, false) => true,
-            (false, true) => false,
-            _ => l_pre > c_pre,
-        },
-    }
+    l_nums
+        .cmp(&c_nums)
+        .then_with(|| compare_prerelease(&l_pre, &c_pre))
+        == Ordering::Greater
 }
 
 /// Fetches the latest GitHub release for `repo_slug` from `https://api.github.com`.
@@ -236,10 +271,7 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
     s
 }
 
-fn find_asset(
-    assets: &[ReleaseAsset],
-    pred: impl Fn(&str) -> bool,
-) -> Option<ReleaseAsset> {
+fn find_asset(assets: &[ReleaseAsset], pred: impl Fn(&str) -> bool) -> Option<ReleaseAsset> {
     assets.iter().find(|a| pred(&a.name)).cloned()
 }
 
@@ -272,7 +304,8 @@ pub fn select_desktop_update_asset_for(
             find_asset(assets, is_standalone)
                 .map(|a| (a, UpdateInstallKind::WindowsStandalone))
                 .or_else(|| {
-                    find_asset(assets, is_installer).map(|a| (a, UpdateInstallKind::WindowsInstaller))
+                    find_asset(assets, is_installer)
+                        .map(|a| (a, UpdateInstallKind::WindowsInstaller))
                 })
                 .or_else(|| {
                     find_asset(assets, is_zip).map(|a| (a, UpdateInstallKind::WindowsZipBundle))
@@ -289,9 +322,7 @@ pub fn select_desktop_update_asset_for(
             }
             find_asset(assets, is_dmg)
                 .map(|a| (a, UpdateInstallKind::MacOsDmgOpen))
-                .or_else(|| {
-                    find_asset(assets, is_zip).map(|a| (a, UpdateInstallKind::MacOsAppZip))
-                })
+                .or_else(|| find_asset(assets, is_zip).map(|a| (a, UpdateInstallKind::MacOsAppZip)))
         }
         "linux" => {
             let is_appimage = |n: &str| n.ends_with(".AppImage");
@@ -359,26 +390,208 @@ pub fn select_cli_update_asset(release: &ReleaseInfo) -> Option<ReleaseAsset> {
     select_cli_update_asset_for(&release.assets, std::env::consts::OS)
 }
 
+/// What the checksum manifest proves about a download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestTrust {
+    /// The manifest came from the same GitHub release as the binary and carries no signature.
+    /// A matching hash shows the download is complete and uncorrupted; it does not show who
+    /// published it.
+    IntegrityOnly,
+}
+
+/// SIGNATURE VERIFICATION GOES HERE.
+///
+/// Glyph releases are not signed yet: signing needs a private key that only the project owner
+/// can create and keep out of the repository and CI logs. Until a public key is embedded in this
+/// file and `SHA256SUMS.txt` is published with a detached signature, this function checks
+/// nothing and reports [`ManifestTrust::IntegrityOnly`]. When signing exists, verify
+/// `_manifest_text` against the embedded key here and return an error on any mismatch, so every
+/// caller of [`fetch_expected_sha256`] fails closed without further changes.
+fn verify_checksum_manifest_signature(_manifest_text: &str) -> Result<ManifestTrust> {
+    Ok(ManifestTrust::IntegrityOnly)
+}
+
+/// Fetches `SHA256SUMS.txt` and returns the expected lowercase digest for `asset_name`.
+/// Every way of not obtaining a digest is an error: the caller must not install without one.
 async fn fetch_expected_sha256(
     client: &reqwest::Client,
     checksums_url: Option<&str>,
     asset_name: &str,
-) -> Option<String> {
-    let url = checksums_url?;
+    tag_name: &str,
+) -> Result<String> {
+    let refusal = "Glyph will not install an update it cannot check";
+    let Some(url) = checksums_url else {
+        bail!(
+            "Release {tag_name} has no SHA256SUMS.txt checksum file (it may still be publishing). {refusal}; try again later or download it manually from the release page."
+        );
+    };
     let resp = client
         .get(url)
         .timeout(Duration::from_secs(15))
         .send()
         .await
-        .ok()?;
+        .map_err(|e| {
+            anyhow!("Could not fetch the checksum file for {tag_name}: {e}. {refusal}.")
+        })?;
     if !resp.status().is_success() {
-        return None;
+        bail!(
+            "The checksum file for {tag_name} returned HTTP {}. {refusal}.",
+            resp.status()
+        );
     }
-    let body = resp.text().await.ok()?;
-    parse_sha256_for_asset(&body, asset_name)
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| anyhow!("Could not read the checksum file for {tag_name}: {e}. {refusal}."))?;
+    verify_checksum_manifest_signature(&body)?;
+    parse_sha256_for_asset(&body, asset_name).ok_or_else(|| {
+        anyhow!("The checksum file for {tag_name} has no entry for {asset_name}. {refusal}.")
+    })
 }
 
-/// Streams a named release asset to `dest_dir`, verifies SHA-256 when available, and supports cancellation.
+/// SHA-256 of a file on disk, as lowercase hex.
+pub fn sha256_file_hex(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("Failed opening {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .with_context(|| format!("Failed reading {}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(bytes_to_hex(hasher.finalize().as_slice()))
+}
+
+/// Re-hashes the downloaded file on disk and compares it with the digest that was verified
+/// against the checksum manifest. Call this immediately before installing: the file may have
+/// been replaced or damaged since the download finished.
+pub fn verify_downloaded_update(downloaded: &DownloadedUpdate) -> Result<()> {
+    if !downloaded.sha256_verified {
+        bail!(
+            "{} was never checked against the release checksum file; refusing to install it.",
+            downloaded.asset_name
+        );
+    }
+    if !downloaded.file_path.is_file() {
+        bail!(
+            "Downloaded update package does not exist at {}",
+            downloaded.file_path.display()
+        );
+    }
+    let on_disk = sha256_file_hex(&downloaded.file_path)?;
+    if !on_disk.eq_ignore_ascii_case(&downloaded.sha256_hex) {
+        bail!(
+            "{} changed on disk after it was verified (expected SHA-256 {}, found {}). Refusing to install it; download the update again.",
+            downloaded.file_path.display(),
+            downloaded.sha256_hex,
+            on_disk
+        );
+    }
+    Ok(())
+}
+
+/// Creates a new, empty directory for staging an update that only the current user can enter.
+///
+/// The name carries 122 random bits and the directory is created with a non-recursive `mkdir`
+/// (mode 0700 on Unix), which fails rather than adopt a directory or symlink that already
+/// exists. That matters on shared hosts where the temp directory is world-writable.
+pub fn create_private_staging_dir() -> Result<PathBuf> {
+    let base = std::env::temp_dir();
+    let mut last_err = None;
+    for _ in 0..4 {
+        let dir = base.join(format!("glyph-upd-{}", uuid::Uuid::new_v4().simple()));
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(anyhow!(
+        "Could not create a private staging directory under {}: {}",
+        base.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
+/// Removes leftovers of earlier downloads: other entries next to `dest_dir`, when (and only
+/// when) `dest_dir` is `<something>/updates/<tag>` as the desktop app lays it out.
+fn prune_sibling_update_dirs(dest_dir: &Path) {
+    let Some(root) = dest_dir.parent() else {
+        return;
+    };
+    if root.file_name().and_then(|n| n.to_str()) != Some("updates") {
+        return;
+    }
+    let Ok(read) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        if path == dest_dir {
+            continue;
+        }
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let _ = if is_dir {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+}
+
+fn update_failure_marker_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| b.home_dir().join(".glyph").join("last-update-error.txt"))
+}
+
+/// Returns and clears the message left by an update helper that failed after the app had
+/// already quit (the helpers run detached, so this is the only way to tell the user).
+pub fn take_last_update_failure() -> Option<String> {
+    let path = update_failure_marker_path()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    // Windows PowerShell 5.1 writes UTF-8 with a byte-order mark.
+    let msg = text.trim_start_matches('\u{feff}').trim();
+    (!msg.is_empty()).then(|| msg.to_string())
+}
+
+/// Fails with a readable message when `dir` cannot be written, so the user learns that before
+/// the app quits to let a detached helper replace its files.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn ensure_dir_writable(dir: &Path, what: &str) -> Result<()> {
+    let probe = dir.join(format!(
+        ".glyph-write-probe-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    match std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => bail!(
+            "Cannot update {what}: {} is not writable ({e}). Reinstall Glyph to a folder you own, or update it the way it was installed.",
+            dir.display()
+        ),
+    }
+}
+
+/// Streams a named release asset to `dest_dir` and verifies its SHA-256 against the release's
+/// `SHA256SUMS.txt`. Fails, without downloading the asset, when no expected digest is available.
 pub async fn download_named_release_asset(
     release: &ReleaseInfo,
     asset: &ReleaseAsset,
@@ -398,8 +611,13 @@ pub async fn download_named_release_asset(
         .timeout(Duration::from_secs(600))
         .build()?;
 
-    let expected_sha =
-        fetch_expected_sha256(&client, release.checksums_url.as_deref(), &asset.name).await;
+    let expected_sha = fetch_expected_sha256(
+        &client,
+        release.checksums_url.as_deref(),
+        &asset.name,
+        &release.tag_name,
+    )
+    .await?;
 
     if cancel.is_cancelled() {
         bail!("Update download cancelled");
@@ -430,7 +648,11 @@ pub async fn download_named_release_asset(
 
     let total_bytes = resp.content_length().unwrap_or(asset.size);
     let mut stream = resp.bytes_stream();
-    let mut file = tokio::fs::File::create(&part_path)
+    // `create_new` refuses to write through a file or symlink that appeared after the cleanup above.
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part_path)
         .await
         .with_context(|| format!("Failed to create {}", part_path.display()))?;
 
@@ -495,21 +717,15 @@ pub async fn download_named_release_asset(
     ));
 
     let sha256_hex = bytes_to_hex(hasher.finalize().as_slice());
-    let sha256_verified = match expected_sha {
-        Some(ref expected) => {
-            if !sha256_hex.eq_ignore_ascii_case(expected) {
-                let _ = tokio::fs::remove_file(&part_path).await;
-                bail!(
-                    "SHA-256 verification failed for {}: expected {}, got {}",
-                    safe_name,
-                    expected,
-                    sha256_hex
-                );
-            }
-            true
-        }
-        None => false,
-    };
+    if !sha256_hex.eq_ignore_ascii_case(&expected_sha) {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        bail!(
+            "SHA-256 verification failed for {}: expected {}, got {}",
+            safe_name,
+            expected_sha,
+            sha256_hex
+        );
+    }
 
     if final_path.exists() {
         let _ = tokio::fs::remove_file(&final_path).await;
@@ -518,18 +734,29 @@ pub async fn download_named_release_asset(
         .await
         .with_context(|| format!("Failed finalizing update at {}", final_path.display()))?;
 
-    Ok(DownloadedUpdate {
+    let downloaded = DownloadedUpdate {
         version: release.version.clone(),
         tag_name: release.tag_name.clone(),
         asset_name: safe_name.to_string(),
         file_path: final_path,
         sha256_hex,
-        sha256_verified,
+        sha256_verified: true,
         install_kind,
-    })
+    };
+    // The digest above covers the bytes received; this covers the bytes that reached the disk.
+    let check = downloaded.clone();
+    let on_disk = tokio::task::spawn_blocking(move || verify_downloaded_update(&check))
+        .await
+        .context("Update verification task failed")?;
+    if let Err(e) = on_disk {
+        let _ = tokio::fs::remove_file(&downloaded.file_path).await;
+        return Err(e);
+    }
+    Ok(downloaded)
 }
 
-/// Streams the selected desktop update asset to `dest_dir`, verifies SHA-256 when available, and supports cancellation.
+/// Streams the selected desktop update asset to `dest_dir`, verifies it against the release's
+/// SHA-256 manifest (failing if there is none), and supports cancellation.
 pub async fn download_update_asset(
     release: &ReleaseInfo,
     dest_dir: &Path,
@@ -546,10 +773,15 @@ pub async fn download_update_asset(
             std::env::consts::OS
         )
     })?;
+    prune_sibling_update_dirs(dest_dir);
     download_named_release_asset(release, &asset, install_kind, dest_dir, cancel, on_progress).await
 }
 
-fn build_progress(downloaded_bytes: u64, total_bytes: u64, elapsed_secs: f64) -> UpdateDownloadProgress {
+fn build_progress(
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    elapsed_secs: f64,
+) -> UpdateDownloadProgress {
     let percent = downloaded_bytes
         .saturating_mul(100)
         .checked_div(total_bytes)
@@ -568,7 +800,16 @@ fn build_progress(downloaded_bytes: u64, total_bytes: u64, elapsed_secs: f64) ->
 }
 
 /// Launches the platform-specific detached installer/replacer for a downloaded update.
+///
+/// The file on disk is re-hashed first, and the install location is probed for write access
+/// where a helper will replace files after the app quits, so those failures are reported while
+/// there is still a window to show them in. A helper that fails later leaves a message for
+/// [`take_last_update_failure`].
 pub fn launch_update_installer(downloaded: &DownloadedUpdate) -> Result<()> {
+    verify_downloaded_update(downloaded)?;
+    if let Some(marker) = update_failure_marker_path() {
+        let _ = std::fs::remove_file(marker);
+    }
     #[cfg(target_os = "windows")]
     {
         launch_windows_updater(downloaded)
@@ -628,12 +869,57 @@ fn launch_windows_updater(downloaded: &DownloadedUpdate) -> Result<()> {
     };
 
     let current_exe = std::env::current_exe().context("Cannot locate current executable")?;
-    let script_path = std::env::temp_dir().join("glyph-apply-update.ps1");
-    let script_body = r#"param(
+    if let Some(dir) = current_exe.parent() {
+        ensure_dir_writable(dir, "Glyph")?;
+    }
+    // A fresh name per run: the helper deletes itself when it finishes.
+    let script_path = std::env::temp_dir().join(format!(
+        "glyph-apply-update-{}.ps1",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(&script_path, WINDOWS_UPDATE_HELPER_PS1)
+        .with_context(|| format!("Failed writing updater helper {}", script_path.display()))?;
+
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script_path)
+        .arg("-OldPid")
+        .arg(std::process::id().to_string())
+        .arg("-SourcePath")
+        .arg(&downloaded.file_path)
+        .arg("-TargetExe")
+        .arg(&current_exe)
+        .arg("-Mode")
+        .arg(mode);
+    if let Some(marker) = update_failure_marker_path() {
+        cmd.arg("-ErrorFile").arg(marker);
+    }
+    let spawned = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(WIN_CREATE_NO_WINDOW_NEW_GROUP)
+        .spawn();
+    if let Err(e) = spawned {
+        let _ = std::fs::remove_file(&script_path);
+        return Err(anyhow!(
+            "Failed launching the Windows update helper (PowerShell): {e}. Glyph was not changed; download the update manually from the release page."
+        ));
+    }
+    Ok(())
+}
+
+/// Replaces the running executable after the app exits. On any failure it records the reason in
+/// `-ErrorFile`, leaves the previous version in place and starts it again, so the user is not
+/// left with an app that silently never comes back. `-NoRelaunch` exists for tests.
+#[cfg(target_os = "windows")]
+const WINDOWS_UPDATE_HELPER_PS1: &str = r#"param(
   [int]$OldPid,
   [string]$SourcePath,
   [string]$TargetExe,
-  [string]$Mode
+  [string]$Mode,
+  [string]$ErrorFile = '',
+  [switch]$NoRelaunch
 )
 $ErrorActionPreference = 'Stop'
 $logDir = Join-Path $env:USERPROFILE '.glyph'
@@ -669,6 +955,33 @@ function Copy-WithRetry([string]$Src, [string]$Dst) {
     throw
   }
 }
+function Write-UpdateNote([string]$msg) {
+  Write-UpdaterLog $msg
+  if (-not $ErrorFile) { return }
+  try {
+    $errDir = Split-Path -Parent $ErrorFile
+    if ($errDir -and -not (Test-Path -LiteralPath $errDir)) {
+      New-Item -ItemType Directory -Force -Path $errDir | Out-Null
+    }
+    Set-Content -LiteralPath $ErrorFile -Value $msg -Encoding UTF8
+  } catch {}
+}
+function Replace-Sibling([string]$Src, [string]$Dst) {
+  $old = "$Dst.old"
+  Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $Dst) {
+    try { Move-Item -LiteralPath $Dst -Destination $old -Force } catch {}
+  }
+  try {
+    Copy-Item -LiteralPath $Src -Destination $Dst -Force
+  } catch {
+    if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $Dst)) {
+      Move-Item -LiteralPath $old -Destination $Dst -Force -ErrorAction SilentlyContinue
+    }
+    throw
+  }
+}
+$failed = $false
 try {
   for ($i = 0; $i -lt 60; $i++) {
     if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
@@ -678,10 +991,7 @@ try {
   if ($Mode -eq 'standalone') {
     Copy-WithRetry -Src $SourcePath -Dst $TargetExe
     Remove-Item -LiteralPath $SourcePath -Force -ErrorAction SilentlyContinue
-    Start-Process -FilePath $TargetExe
-    exit 0
-  }
-  if ($Mode -eq 'zip') {
+  } elseif ($Mode -eq 'zip') {
     $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("glyph-upd-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     try {
@@ -693,124 +1003,165 @@ try {
       if (-not $newExe) { throw 'Glyph executable missing in update zip' }
       Copy-WithRetry -Src $newExe.FullName -Dst $TargetExe
       $targetDir = Split-Path -Parent $TargetExe
+      $skipped = @()
       $targetMcp = Join-Path $targetDir 'glyph-mcp.exe'
       $newMcp = Get-ChildItem -LiteralPath $stage -Recurse -Filter 'glyph-mcp.exe' | Select-Object -First 1
       if ($newMcp -and (Test-Path -LiteralPath $targetMcp)) {
-        $oldMcp = "$targetMcp.old"
-        Remove-Item -LiteralPath $oldMcp -Force -ErrorAction SilentlyContinue
-        try { Move-Item -LiteralPath $targetMcp -Destination $oldMcp -Force } catch {}
-        Copy-Item -LiteralPath $newMcp.FullName -Destination $targetMcp -Force -ErrorAction SilentlyContinue
+        try { Replace-Sibling -Src $newMcp.FullName -Dst $targetMcp } catch { $skipped += 'glyph-mcp.exe' }
       }
       $targetCli = Join-Path $targetDir 'glyph-cli.exe'
       $newCli = Get-ChildItem -LiteralPath $stage -Recurse -Filter 'glyph-cli.exe' | Select-Object -First 1
       if ($newCli) {
-        $oldCli = "$targetCli.old"
-        Remove-Item -LiteralPath $oldCli -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $targetCli) {
-          try { Move-Item -LiteralPath $targetCli -Destination $oldCli -Force } catch {}
-        }
-        Copy-Item -LiteralPath $newCli.FullName -Destination $targetCli -Force -ErrorAction SilentlyContinue
+        try { Replace-Sibling -Src $newCli.FullName -Dst $targetCli } catch { $skipped += 'glyph-cli.exe' }
+      }
+      if ($skipped.Count -gt 0) {
+        Write-UpdateNote ("Glyph was updated, but these files could not be replaced and are still the previous version: " + ($skipped -join ', ') + ". Close any program using them and update again.")
       }
       Remove-Item -LiteralPath $SourcePath -Force -ErrorAction SilentlyContinue
-      Start-Process -FilePath $TargetExe
     } finally {
       Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
     }
+  } else {
+    throw "Unknown update mode '$Mode'"
   }
 } catch {
-  Write-UpdaterLog "Updater failure (mode=$Mode): $($_.Exception.Message)"
-  throw
+  $failed = $true
+  Write-UpdateNote "The update could not be installed: $($_.Exception.Message) Glyph was left on the previous version."
 }
+if (-not $NoRelaunch -and (Test-Path -LiteralPath $TargetExe)) {
+  try { Start-Process -FilePath $TargetExe } catch { Write-UpdaterLog "Relaunch failed: $($_.Exception.Message)" }
+}
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+if ($failed) { exit 1 }
+exit 0
 "#;
-    std::fs::write(&script_path, script_body)
-        .with_context(|| format!("Failed writing updater helper {}", script_path.display()))?;
 
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script_path)
-        .arg("-OldPid")
-        .arg(std::process::id().to_string())
-        .arg("-SourcePath")
-        .arg(&downloaded.file_path)
-        .arg("-TargetExe")
-        .arg(&current_exe)
-        .arg("-Mode")
-        .arg(mode)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(WIN_CREATE_NO_WINDOW_NEW_GROUP)
-        .spawn()
-        .context("Failed launching Windows update helper")?;
-    Ok(())
+/// Arguments: old PID, downloaded AppImage, installed AppImage, failure-note file (may be empty).
+/// A failed replacement keeps the download, records why, and restarts the previous version.
+/// `GLYPH_UPDATER_NO_RELAUNCH` exists for tests.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const LINUX_APPIMAGE_UPDATE_SCRIPT: &str = r#"
+PID="$1"; SRC="$2"; TARGET="$3"; ERRFILE="$4"
+note() {
+  if [ -n "$ERRFILE" ]; then
+    mkdir -p "$(dirname "$ERRFILE")" 2>/dev/null
+    printf '%s\n' "$1" > "$ERRFILE" 2>/dev/null
+  fi
 }
+i=0
+while [ "$i" -lt 60 ] && kill -0 "$PID" 2>/dev/null; do
+  sleep 0.25
+  i=$((i + 1))
+done
+STATUS=0
+if cp -f "$SRC" "$TARGET.new" && chmod +x "$TARGET.new" && mv -f "$TARGET.new" "$TARGET"; then
+  rm -f "$SRC"
+else
+  rm -f "$TARGET.new"
+  note "The update could not be installed: $TARGET could not be replaced. Glyph was left on the previous version; the download is at $SRC."
+  STATUS=1
+fi
+if [ -z "$GLYPH_UPDATER_NO_RELAUNCH" ]; then
+  nohup "$TARGET" >/dev/null 2>&1 &
+fi
+exit "$STATUS"
+"#;
+
+/// Arguments: old PID, downloaded tarball, installed `glyph-desktop`, failure-note file (may be
+/// empty). Nothing is deleted unless the main binary was replaced; any failure is recorded and
+/// the installed binary is started again either way.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const LINUX_TARBALL_UPDATE_SCRIPT: &str = r#"
+PID="$1"; SRC="$2"; TARGET="$3"; ERRFILE="$4"
+note() {
+  if [ -n "$ERRFILE" ]; then
+    mkdir -p "$(dirname "$ERRFILE")" 2>/dev/null
+    printf '%s\n' "$1" > "$ERRFILE" 2>/dev/null
+  fi
+}
+replace() {
+  if cp -f "$1" "$2.new" && chmod +x "$2.new" && mv -f "$2.new" "$2"; then
+    return 0
+  fi
+  rm -f "$2.new"
+  return 1
+}
+relaunch() {
+  if [ -z "$GLYPH_UPDATER_NO_RELAUNCH" ]; then
+    nohup "$TARGET" >/dev/null 2>&1 &
+  fi
+}
+give_up() {
+  note "The update could not be installed: $1. Glyph was left on the previous version; the download is at $SRC."
+  if [ -n "$STAGE" ]; then rm -rf "$STAGE"; fi
+  relaunch
+  exit 1
+}
+i=0
+while [ "$i" -lt 60 ] && kill -0 "$PID" 2>/dev/null; do
+  sleep 0.25
+  i=$((i + 1))
+done
+STAGE="$(mktemp -d)" || { STAGE=""; give_up "no staging directory could be created"; }
+tar -xzf "$SRC" -C "$STAGE" || give_up "the package could not be unpacked"
+NEW_BIN="$(find "$STAGE" -name 'glyph-desktop' -type f | head -n 1)"
+[ -n "$NEW_BIN" ] || give_up "the package does not contain glyph-desktop"
+replace "$NEW_BIN" "$TARGET" || give_up "$TARGET could not be replaced"
+TARGET_DIR="$(dirname "$TARGET")"
+SKIPPED=""
+NEW_MCP="$(find "$STAGE" -name 'glyph-mcp' -type f | head -n 1)"
+if [ -n "$NEW_MCP" ] && [ -e "$TARGET_DIR/glyph-mcp" ]; then
+  replace "$NEW_MCP" "$TARGET_DIR/glyph-mcp" || SKIPPED="$SKIPPED glyph-mcp"
+fi
+NEW_CLI="$(find "$STAGE" -name 'glyph-cli' -type f | head -n 1)"
+if [ -n "$NEW_CLI" ]; then
+  replace "$NEW_CLI" "$TARGET_DIR/glyph-cli" || SKIPPED="$SKIPPED glyph-cli"
+fi
+if [ -n "$SKIPPED" ]; then
+  note "Glyph was updated, but these files could not be replaced and are still the previous version:$SKIPPED."
+fi
+rm -rf "$STAGE" "$SRC"
+relaunch
+exit 0
+"#;
 
 #[cfg(target_os = "linux")]
 fn launch_linux_updater(downloaded: &DownloadedUpdate) -> Result<()> {
     let pid = std::process::id().to_string();
+    let marker = update_failure_marker_path().unwrap_or_default();
     match downloaded.install_kind {
         UpdateInstallKind::LinuxAppImage => {
             let target = std::env::var_os("APPIMAGE")
                 .map(PathBuf::from)
                 .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(
-                    std::env::current_exe().context("Cannot locate current executable")?,
-                );
-            let script = r#"
-PID="$1"; SRC="$2"; TARGET="$3"
-i=0
-while [ "$i" -lt 60 ] && kill -0 "$PID" 2>/dev/null; do
-  sleep 0.25
-  i=$((i + 1))
-done
-cp -f "$SRC" "$TARGET.new" && chmod +x "$TARGET.new" && mv -f "$TARGET.new" "$TARGET"
-rm -f "$SRC"
-nohup "$TARGET" >/dev/null 2>&1 &
-"#;
+                .unwrap_or(std::env::current_exe().context("Cannot locate current executable")?);
+            if let Some(dir) = target.parent() {
+                ensure_dir_writable(dir, "the Glyph AppImage")?;
+            }
             std::process::Command::new("/bin/sh")
                 .arg("-c")
-                .arg(script)
+                .arg(LINUX_APPIMAGE_UPDATE_SCRIPT)
                 .arg("glyph-updater")
                 .arg(&pid)
                 .arg(&downloaded.file_path)
                 .arg(&target)
+                .arg(&marker)
                 .spawn()
                 .context("Failed spawning Linux AppImage updater")?;
         }
         UpdateInstallKind::LinuxTarball => {
             let target = std::env::current_exe().context("Cannot locate current executable")?;
-            let script = r#"
-PID="$1"; SRC="$2"; TARGET="$3"
-i=0
-while [ "$i" -lt 60 ] && kill -0 "$PID" 2>/dev/null; do
-  sleep 0.25
-  i=$((i + 1))
-done
-STAGE="$(mktemp -d)"
-tar -xzf "$SRC" -C "$STAGE"
-NEW_BIN="$(find "$STAGE" -name 'glyph-desktop' -type f | head -n 1)"
-if [ -n "$NEW_BIN" ]; then
-  cp -f "$NEW_BIN" "$TARGET.new" && chmod +x "$TARGET.new" && mv -f "$TARGET.new" "$TARGET"
-fi
-TARGET_DIR="$(dirname "$TARGET")"
-NEW_MCP="$(find "$STAGE" -name 'glyph-mcp' -type f | head -n 1)"
-if [ -n "$NEW_MCP" ] && [ -e "$TARGET_DIR/glyph-mcp" ]; then
-  cp -f "$NEW_MCP" "$TARGET_DIR/glyph-mcp.new" && chmod +x "$TARGET_DIR/glyph-mcp.new" && mv -f "$TARGET_DIR/glyph-mcp.new" "$TARGET_DIR/glyph-mcp"
-fi
-NEW_CLI="$(find "$STAGE" -name 'glyph-cli' -type f | head -n 1)"
-if [ -n "$NEW_CLI" ]; then
-  cp -f "$NEW_CLI" "$TARGET_DIR/glyph-cli.new" && chmod +x "$TARGET_DIR/glyph-cli.new" && mv -f "$TARGET_DIR/glyph-cli.new" "$TARGET_DIR/glyph-cli"
-fi
-rm -rf "$STAGE" "$SRC"
-nohup "$TARGET" >/dev/null 2>&1 &
-"#;
+            if let Some(dir) = target.parent() {
+                ensure_dir_writable(dir, "Glyph")?;
+            }
             std::process::Command::new("/bin/sh")
                 .arg("-c")
-                .arg(script)
+                .arg(LINUX_TARBALL_UPDATE_SCRIPT)
                 .arg("glyph-updater")
                 .arg(&pid)
                 .arg(&downloaded.file_path)
                 .arg(&target)
+                .arg(&marker)
                 .spawn()
                 .context("Failed spawning Linux tarball updater")?;
         }
@@ -852,27 +1203,42 @@ fn launch_macos_updater(downloaded: &DownloadedUpdate) -> Result<()> {
                 if parent_ok {
                     let pid = std::process::id().to_string();
                     let script = r#"
-PID="$1"; SRC="$2"; APP="$3"
+PID="$1"; SRC="$2"; APP="$3"; ERRFILE="$4"
+note() {
+  if [ -n "$ERRFILE" ]; then
+    mkdir -p "$(dirname "$ERRFILE")" 2>/dev/null
+    printf '%s\n' "$1" > "$ERRFILE" 2>/dev/null
+  fi
+}
 i=0
 while [ "$i" -lt 60 ] && kill -0 "$PID" 2>/dev/null; do
   sleep 0.25
   i=$((i + 1))
 done
+INSTALLED=0
 STAGE="$(mktemp -d)"
-ditto -xk "$SRC" "$STAGE"
-NEW_APP="$(find "$STAGE" -maxdepth 2 -name '*.app' -type d | head -n 1)"
-if [ -n "$NEW_APP" ]; then
-  BAK="$APP.bak"
-  rm -rf "$BAK"
-  mv "$APP" "$BAK"
-  if mv "$NEW_APP" "$APP"; then
+if [ -n "$STAGE" ] && ditto -xk "$SRC" "$STAGE"; then
+  NEW_APP="$(find "$STAGE" -maxdepth 2 -name '*.app' -type d | head -n 1)"
+  if [ -n "$NEW_APP" ]; then
+    BAK="$APP.bak"
     rm -rf "$BAK"
-    xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
-  else
-    mv "$BAK" "$APP" 2>/dev/null || true
+    if mv "$APP" "$BAK"; then
+      if mv "$NEW_APP" "$APP"; then
+        rm -rf "$BAK"
+        xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+        INSTALLED=1
+      else
+        mv "$BAK" "$APP" 2>/dev/null || true
+      fi
+    fi
   fi
 fi
-rm -rf "$STAGE" "$SRC"
+if [ -n "$STAGE" ]; then rm -rf "$STAGE"; fi
+if [ "$INSTALLED" = 1 ]; then
+  rm -f "$SRC"
+else
+  note "The update could not be installed: $APP could not be replaced. Glyph was left on the previous version; the download is at $SRC."
+fi
 open -n "$APP"
 "#;
                     std::process::Command::new("/bin/sh")
@@ -882,6 +1248,7 @@ open -n "$APP"
                         .arg(&pid)
                         .arg(&downloaded.file_path)
                         .arg(&app_bundle)
+                        .arg(update_failure_marker_path().unwrap_or_default())
                         .spawn()
                         .context("Failed spawning macOS app bundle updater")?;
                     return Ok(());
@@ -957,6 +1324,131 @@ mod tests {
         assert!(is_newer_version("v2.7.6", "3.0.0"));
         assert!(!is_newer_version("3.0.0", "v3.0.0-alpha.9"));
         assert!(!is_newer_version("v2.7.6", "2.7.6"));
+    }
+
+    #[test]
+    fn semver_prerelease_orders_numerically_and_build_metadata_is_ignored() {
+        // The precedence chain from semver.org item 11.
+        let chain = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ];
+        for (i, older) in chain.iter().enumerate() {
+            for (j, newer) in chain.iter().enumerate() {
+                assert_eq!(
+                    is_newer_version(older, newer),
+                    j > i,
+                    "is_newer_version({older}, {newer})"
+                );
+            }
+        }
+        assert!(is_newer_version("3.1.0-alpha.9", "v3.1.0-alpha.10"));
+        assert!(!is_newer_version("3.1.0-alpha.10", "3.1.0-alpha.9"));
+        assert!(is_newer_version("3.1.0-rc.9", "3.1.0-rc.10"));
+        assert!(is_newer_version(
+            "3.1.0-alpha.99999999999999999999998",
+            "3.1.0-alpha.99999999999999999999999"
+        ));
+
+        // Build metadata parses and never changes precedence.
+        assert!(is_newer_version("3.0.3+1", "3.0.4"));
+        assert!(is_newer_version("3.0.3", "v3.0.4+build.7"));
+        assert!(is_newer_version("3.0.3-rc.1+abc", "3.0.3+def-ghi"));
+        assert!(!is_newer_version("3.0.3+1", "3.0.3+2"));
+        assert!(!is_newer_version("3.0.3", "3.0.3+2"));
+        assert!(!is_newer_version("3.0.3+2", "3.0.3"));
+
+        assert!(!is_newer_version("3.0.3", "garbage"));
+        assert!(!is_newer_version("3.0.3", "3.0.4-"));
+        assert!(!is_newer_version("3.0.3", "3.0.4-rc..1"));
+    }
+
+    fn sample_downloaded(file_path: PathBuf, payload: &[u8]) -> DownloadedUpdate {
+        DownloadedUpdate {
+            version: "v3.0.0".into(),
+            tag_name: "v3.0.0".into(),
+            asset_name: "Glyph-v3.0.0-windows-x64.exe".into(),
+            file_path,
+            sha256_hex: bytes_to_hex(Sha256::digest(payload).as_slice()),
+            sha256_verified: true,
+            install_kind: UpdateInstallKind::WindowsStandalone,
+        }
+    }
+
+    #[test]
+    fn install_refuses_a_file_that_changed_after_it_was_verified() {
+        let dir = std::env::temp_dir().join(format!("glyph-upd-verify-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Glyph-v3.0.0-windows-x64.exe");
+        std::fs::write(&file, b"release payload").unwrap();
+        let dl = sample_downloaded(file.clone(), b"release payload");
+        verify_downloaded_update(&dl).unwrap();
+
+        // Same length, different bytes: only a hash of the file on disk can notice.
+        std::fs::write(&file, b"RELEASE PAYLOAD").unwrap();
+        let err = verify_downloaded_update(&dl).unwrap_err().to_string();
+        assert!(err.contains("changed on disk"), "{err}");
+        // The installer entry point performs the same check before it starts anything.
+        let err = launch_update_installer(&dl).unwrap_err().to_string();
+        assert!(err.contains("changed on disk"), "{err}");
+
+        let mut unverified = sample_downloaded(file.clone(), b"RELEASE PAYLOAD");
+        unverified.sha256_verified = false;
+        assert!(verify_downloaded_update(&unverified).is_err());
+        assert!(launch_update_installer(&unverified).is_err());
+
+        std::fs::remove_file(&file).unwrap();
+        assert!(verify_downloaded_update(&dl).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_staging_dirs_are_new_empty_and_unique() {
+        let a = create_private_staging_dir().unwrap();
+        let b = create_private_staging_dir().unwrap();
+        assert_ne!(a, b);
+        for dir in [&a, &b] {
+            assert!(dir.is_dir());
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700);
+            }
+        }
+        let _ = std::fs::remove_dir(&a);
+        let _ = std::fs::remove_dir(&b);
+    }
+
+    #[test]
+    fn stale_update_downloads_are_pruned_only_inside_an_updates_folder() {
+        let root = std::env::temp_dir().join(format!("glyph-upd-prune-{}", uuid::Uuid::new_v4()));
+        let updates = root.join("updates");
+        let old = updates.join("v3.0.1");
+        let current = updates.join("v3.0.2");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::write(old.join("Glyph-Setup-3.0.1.exe"), b"old").unwrap();
+        std::fs::write(current.join("keep.part"), b"cur").unwrap();
+        prune_sibling_update_dirs(&current);
+        assert!(!old.exists());
+        assert!(current.join("keep.part").exists());
+
+        let other = root.join("elsewhere");
+        let sibling = other.join("sibling");
+        let dest = other.join("dest");
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        prune_sibling_update_dirs(&dest);
+        assert!(sibling.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1252,6 +1744,240 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[tokio::test]
+    async fn download_fails_closed_without_a_usable_checksum_manifest() {
+        let payload = vec![0x42_u8; 4096];
+        let tmp = std::env::temp_dir().join(format!("glyph-upd-closed-{}", uuid::Uuid::new_v4()));
+
+        // 1. The release lists no SHA256SUMS.txt: refused before any request is made.
+        let asset = ReleaseAsset {
+            name: "Glyph-v3.0.0-windows-x64.exe".into(),
+            download_url: "http://127.0.0.1:9/never-fetched.exe".into(),
+            size: 4096,
+        };
+        let no_manifest = ReleaseInfo {
+            tag_name: "v3.0.0".into(),
+            version: "v3.0.0".into(),
+            html_url: String::new(),
+            asset_name: Some(asset.name.clone()),
+            download_url: Some(asset.download_url.clone()),
+            asset_size: Some(asset.size),
+            published_at: None,
+            release_notes: String::new(),
+            checksums_url: None,
+            assets: vec![asset.clone()],
+        };
+        let dir1 = tmp.join("none");
+        let err = download_named_release_asset(
+            &no_manifest,
+            &asset,
+            UpdateInstallKind::WindowsStandalone,
+            &dir1,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("no SHA256SUMS.txt"), "{err}");
+        assert!(err.contains("will not install"), "{err}");
+        assert!(
+            !dir1.exists(),
+            "nothing may be downloaded without a checksum"
+        );
+
+        // 2. The manifest exists but has no line for the asset.
+        let other = format!("{}  some-other-file.bin", "ab".repeat(32));
+        let base = spawn_mock_release_server(payload.clone(), Some(other), false).await;
+        let rel = fetch_latest_release_from_base(&base, "TheLunatic1/Glyph", None)
+            .await
+            .unwrap();
+        let dir2 = tmp.join("no-entry");
+        let err = download_update_asset(&rel, &dir2, CancellationToken::new(), |_| {})
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("has no entry for"), "{err}");
+        assert!(err.contains("will not install"), "{err}");
+        assert!(!dir2.exists());
+
+        // 3. The manifest cannot be fetched.
+        let base = spawn_mock_release_server(payload, None, false).await;
+        let mut rel = fetch_latest_release_from_base(&base, "TheLunatic1/Glyph", None)
+            .await
+            .unwrap();
+        rel.checksums_url = Some(format!("{base}/gone/SHA256SUMS.txt"));
+        let dir3 = tmp.join("unreachable");
+        let err = download_update_asset(&rel, &dir3, CancellationToken::new(), |_| {})
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("will not install"), "{err}");
+        assert!(!dir3.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn run_windows_helper(
+        dir: &Path,
+        src: &Path,
+        target: &Path,
+        err_file: &Path,
+    ) -> (bool, PathBuf) {
+        use std::os::windows::process::CommandExt;
+        let script = dir.join(format!("helper-{}.ps1", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&script, WINDOWS_UPDATE_HELPER_PS1).unwrap();
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .args([
+                "-OldPid",
+                "2147483646",
+                "-Mode",
+                "standalone",
+                "-NoRelaunch",
+            ])
+            .arg("-SourcePath")
+            .arg(src)
+            .arg("-TargetExe")
+            .arg(target)
+            .arg("-ErrorFile")
+            .arg(err_file)
+            // Keep the helper's log out of the real profile.
+            .env("USERPROFILE", dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(WIN_CREATE_NO_WINDOW_NEW_GROUP)
+            .status()
+            .unwrap();
+        (status.success(), script)
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_helper_replaces_the_binary_or_reports_why_it_could_not() {
+        let dir = std::env::temp_dir().join(format!("glyph-ps-apply-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("download.exe");
+        let target = dir.join("Glyph.exe");
+        let err_file = dir.join("notes").join("last-update-error.txt");
+
+        std::fs::write(&src, b"NEW").unwrap();
+        std::fs::write(&target, b"OLD").unwrap();
+        let (ok, script) = run_windows_helper(&dir, &src, &target, &err_file);
+        assert!(ok);
+        assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
+        assert!(!src.exists());
+        assert!(!err_file.exists());
+        assert!(!script.exists(), "the helper should delete itself");
+
+        // The download vanished: the old binary must survive and the reason must be recorded.
+        std::fs::write(&target, b"OLD").unwrap();
+        let (ok, script) = run_windows_helper(&dir, &src, &target, &err_file);
+        assert!(!ok);
+        assert_eq!(std::fs::read(&target).unwrap(), b"OLD");
+        let note = std::fs::read_to_string(&err_file).unwrap();
+        assert!(note.contains("could not be installed"), "{note}");
+        assert!(note.contains("previous version"), "{note}");
+        assert!(!script.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn run_unix_helper(script: &str, args: &[&PathBuf]) -> bool {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(script)
+            .arg("glyph-updater")
+            .arg("2147483646");
+        for a in args {
+            cmd.arg(a);
+        }
+        cmd.env("GLYPH_UPDATER_NO_RELAUNCH", "1")
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appimage_helper_replaces_the_file_or_reports_why_it_could_not() {
+        let dir = std::env::temp_dir().join(format!("glyph-sh-appimage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("download.AppImage");
+        let target = dir.join("Glyph.AppImage");
+        let err_file = dir.join("notes").join("last-update-error.txt");
+
+        std::fs::write(&src, b"NEW").unwrap();
+        std::fs::write(&target, b"OLD").unwrap();
+        assert!(run_unix_helper(
+            LINUX_APPIMAGE_UPDATE_SCRIPT,
+            &[&src, &target, &err_file]
+        ));
+        assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
+        assert!(!src.exists());
+        assert!(!err_file.exists());
+
+        std::fs::write(&target, b"OLD").unwrap();
+        assert!(!run_unix_helper(
+            LINUX_APPIMAGE_UPDATE_SCRIPT,
+            &[&src, &target, &err_file]
+        ));
+        assert_eq!(std::fs::read(&target).unwrap(), b"OLD");
+        let note = std::fs::read_to_string(&err_file).unwrap();
+        assert!(note.contains("could not be installed"), "{note}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tarball_helper_replaces_binaries_or_keeps_the_old_ones_and_the_download() {
+        let dir = std::env::temp_dir().join(format!("glyph-sh-tarball-{}", uuid::Uuid::new_v4()));
+        let pkg = dir.join("pkg");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(pkg.join("glyph-desktop"), b"NEW").unwrap();
+        std::fs::write(pkg.join("glyph-cli"), b"NEWCLI").unwrap();
+        let tarball = dir.join("update.tar.gz");
+        let packed = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(&pkg)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+
+        let target = bin.join("glyph-desktop");
+        let err_file = dir.join("last-update-error.txt");
+        std::fs::write(&target, b"OLD").unwrap();
+        assert!(run_unix_helper(
+            LINUX_TARBALL_UPDATE_SCRIPT,
+            &[&tarball, &target, &err_file]
+        ));
+        assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
+        assert_eq!(std::fs::read(bin.join("glyph-cli")).unwrap(), b"NEWCLI");
+        assert!(!tarball.exists());
+        assert!(!err_file.exists());
+
+        // A package that cannot be unpacked must not cost the user the old binary or the file.
+        std::fs::write(&tarball, b"this is not a tarball").unwrap();
+        std::fs::write(&target, b"OLD").unwrap();
+        assert!(!run_unix_helper(
+            LINUX_TARBALL_UPDATE_SCRIPT,
+            &[&tarball, &target, &err_file]
+        ));
+        assert_eq!(std::fs::read(&target).unwrap(), b"OLD");
+        assert!(tarball.exists());
+        let note = std::fs::read_to_string(&err_file).unwrap();
+        assert!(note.contains("could not be unpacked"), "{note}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_powershell_helper_executes_under_create_no_window_new_group() {
@@ -1282,6 +2008,69 @@ mod tests {
 
         assert!(status.success());
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "EXECUTED_OK");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs the helper's own `Replace-Sibling` function (cut out of the script text) and returns
+    /// whether it succeeded.
+    #[cfg(target_os = "windows")]
+    fn run_replace_sibling(dir: &Path, src: &Path, dst: &Path) -> bool {
+        use std::os::windows::process::CommandExt;
+        let start = WINDOWS_UPDATE_HELPER_PS1
+            .find("function Replace-Sibling")
+            .expect("Replace-Sibling is defined");
+        let len = WINDOWS_UPDATE_HELPER_PS1[start..]
+            .find("\n}\n")
+            .expect("Replace-Sibling ends")
+            + 3;
+        let func = &WINDOWS_UPDATE_HELPER_PS1[start..start + len];
+        let script = dir.join(format!("sibling-{}.ps1", uuid::Uuid::new_v4().simple()));
+        std::fs::write(
+            &script,
+            format!(
+                "param([string]$Src, [string]$Dst)\n$ErrorActionPreference = 'Stop'\n{func}\
+                 try {{ Replace-Sibling -Src $Src -Dst $Dst; exit 0 }} catch {{ exit 3 }}\n"
+            ),
+        )
+        .unwrap();
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .arg("-Src")
+            .arg(src)
+            .arg("-Dst")
+            .arg(dst)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(WIN_CREATE_NO_WINDOW_NEW_GROUP)
+            .status()
+            .unwrap();
+        status.success()
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_helper_sibling_replace_keeps_the_old_file_when_the_copy_fails() {
+        let dir = std::env::temp_dir().join(format!("glyph-ps-sibling-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("new-glyph-mcp.exe");
+        let dst = dir.join("glyph-mcp.exe");
+        let old = dir.join("glyph-mcp.exe.old");
+
+        std::fs::write(&src, b"NEW").unwrap();
+        std::fs::write(&dst, b"OLD").unwrap();
+        assert!(run_replace_sibling(&dir, &src, &dst));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"NEW");
+
+        // The copy fails (here: the source is gone). The previous file must be put back, as the
+        // update note says it is still there.
+        std::fs::remove_file(&src).unwrap();
+        std::fs::write(&dst, b"OLD").unwrap();
+        let _ = std::fs::remove_file(&old);
+        assert!(!run_replace_sibling(&dir, &src, &dst));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"OLD");
+        assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -23,9 +23,12 @@ A clear and concise description of what you expected to happen.
 **Screenshots**
 If applicable, add screenshots to help explain your problem.
 
-**Desktop (please complete the following information):**
+**Environment (please complete the following information):**
  - OS: [e.g. Windows 11, Ubuntu 22.04, macOS Sonoma]
- - Glyph Version [e.g. 2.3.0]
+ - Glyph version: [e.g. 3.0.3; shown in Settings → Updates, or run `glyph-cli --version`]
+ - Interface: [Desktop GUI, `glyph-cli` / TUI, or an MCP client (which one)]
+
+Do not report security vulnerabilities here; see SECURITY.md for private reporting. Remove passwords, keys, tokens and host names you do not want to publish from logs and screenshots.
 
 **Additional context**
 Add any other context about the problem here.

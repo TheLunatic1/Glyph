@@ -2476,6 +2476,7 @@ dependencies = [
  "axum",
  "directories",
  "glyph-core",
+ "hmac",
  "log",
  "rand 0.10.4",
  "reqwest",
@@ -2483,8 +2484,10 @@ dependencies = [
  "russh-sftp",
  "serde",
  "serde_json",
+ "sha2",
  "ssh-key",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -2581,10 +2584,13 @@ dependencies = [
  "directories",
  "glyph-api",
  "glyph-core",
+ "hmac",
+ "rand 0.10.4",
  "russh",
  "russh-sftp",
  "serde",
  "serde_json",
+ "sha2",
  "ssh-key",
  "tokio",
  "winresource",

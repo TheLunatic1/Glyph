@@ -30,15 +30,70 @@ pub enum DashboardMsg {
     CloseModal,
 }
 
+/// Whether the numbers on the dashboard are readings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Feed {
+    /// Nothing has arrived yet. The gauges would all say 0%.
+    #[default]
+    Waiting,
+    /// `stats` is the latest reading.
+    Live,
+    /// The last poll failed, and why. `stats` is the last good reading, if
+    /// there ever was one.
+    Unavailable(String),
+}
+
 #[derive(Default)]
 pub struct DashboardState {
     pub stats: TelemetrySnapshot,
     pub active_modal: Option<DetailModal>,
+    pub feed: Feed,
+    /// True once a reading has arrived, so a later failure can keep showing
+    /// it (marked as old) instead of blanking the page.
+    pub has_reading: bool,
+}
+
+impl DashboardState {
+    pub fn set_stats(&mut self, snap: TelemetrySnapshot) {
+        self.stats = snap;
+        self.feed = Feed::Live;
+        self.has_reading = true;
+    }
+
+    pub fn set_unavailable(&mut self, why: String) {
+        self.feed = Feed::Unavailable(why);
+        // A detail dialog over numbers that are not readings says nothing.
+        if !self.has_reading {
+            self.active_modal = None;
+        }
+    }
+
+    /// The notice above the gauges, and whether the gauges are drawn.
+    pub fn notice(&self) -> (Option<String>, bool) {
+        match (&self.feed, self.has_reading) {
+            (Feed::Live, _) => (None, true),
+            (Feed::Waiting, _) => (
+                Some("Waiting for the first reading from the server. It arrives a few seconds after connecting.".to_string()),
+                false,
+            ),
+            (Feed::Unavailable(why), false) => (
+                Some(format!("Statistics are not available for this server. {why}")),
+                false,
+            ),
+            (Feed::Unavailable(why), true) => (
+                Some(format!("Statistics stopped updating; the numbers below are the last reading. {why}")),
+                true,
+            ),
+        }
+    }
 }
 
 pub fn view<'a>(
     state: &'a DashboardState,
     server: &'a ServerSummary,
+    // `user@host:port` as the connection uses them (identity and group
+    // values filled in).
+    endpoint: &str,
     window_width: f32,
 ) -> Element<'a, DashboardMsg> {
     let header_left = column![
@@ -60,7 +115,7 @@ pub fn view<'a>(
         },
         24,
     );
-    let srv_sub = truncate_ellipsis(&format!("{}@{}:{}", server.username, server.host, server.port), 30);
+    let srv_sub = truncate_ellipsis(endpoint, 30);
 
     let server_pill = container(
         row![
@@ -117,30 +172,28 @@ pub fn view<'a>(
 
     let mut body = column![header].spacing(24).width(Length::Fill);
 
-    if state.stats.cores.len() > 16 {
+    // More than 16 threads used to be announced here as "shared hosting",
+    // which is a guess: an ordinary dedicated server has that many. The
+    // thread count is shown in the CPU details instead.
+    let (notice, show_gauges) = state.notice();
+    if let Some(msg) = notice {
+        let failed = matches!(state.feed, Feed::Unavailable(_));
+        let (fg, tint) = if failed {
+            (YELLOW_400, YELLOW_500)
+        } else {
+            (BRAND_300, BRAND_500)
+        };
         let banner = container(
-            row![
-                icons::info(20.0, BRAND_300),
-                column![
-                    text("High-capacity host detected (Shared Hosting / Large VM)")
-                        .size(13)
-                        .font(FONT_UI_BOLD)
-                        .color(BRAND_400),
-                    text("Your own container stats may not be available. Displayed metrics (like CPU cores and disk) reflect the entire physical server hardware, not just your specific allocation.")
-                        .size(12)
-                        .color(BRAND_300),
-                ]
-                .spacing(4),
-            ]
-            .spacing(12)
-            .align_y(alignment::Vertical::Top),
+            row![icons::info(20.0, fg), text(msg).size(13).color(fg)]
+                .spacing(12)
+                .align_y(alignment::Vertical::Center),
         )
         .padding(16)
         .width(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(iced::Background::Color(rgba(BRAND_500, 0.10))),
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(rgba(tint, 0.10))),
             border: Border {
-                color: rgba(BRAND_500, 0.32),
+                color: rgba(tint, 0.32),
                 width: 1.0,
                 radius: 12.0.into(),
             },
@@ -148,6 +201,14 @@ pub fn view<'a>(
             ..Default::default()
         });
         body = body.push(banner);
+    }
+    if !show_gauges {
+        // No gauges at 0% and no empty tables: there is nothing to show yet.
+        return scrollable(container(body).padding(32).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(dark_scrollable)
+            .into();
     }
 
     // Top circular gauge cards + network card — wrap cleanly onto 2 rows when narrow or 5 cards
@@ -216,13 +277,18 @@ pub fn view<'a>(
     .height(Length::Fixed(136.0))
     .style(glass_panel);
 
-    body = body.push(row![uptime_card, users_card].spacing(24).width(Length::Fill));
+    body = body.push(
+        row![uptime_card, users_card]
+            .spacing(24)
+            .width(Length::Fill),
+    );
 
-    let main_scroll: Element<'a, DashboardMsg> = scrollable(container(body).padding(32).width(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(dark_scrollable)
-        .into();
+    let main_scroll: Element<'a, DashboardMsg> =
+        scrollable(container(body).padding(32).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(dark_scrollable)
+            .into();
 
     if let Some(modal) = state.active_modal {
         let overlay = render_modal(modal, &state.stats);
@@ -419,10 +485,7 @@ fn render_modal<'a>(modal: DetailModal, stats: &'a TelemetrySnapshot) -> Element
     let header = container(
         row![
             icon,
-            text(title)
-                .size(18)
-                .font(FONT_UI_BOLD)
-                .color(TEXT_PRIMARY),
+            text(title).size(18).font(FONT_UI_BOLD).color(TEXT_PRIMARY),
             space().width(Length::Fill),
             button(icons::x_close(18.0, TEXT_SECONDARY))
                 .padding(6)
@@ -444,14 +507,12 @@ fn render_modal<'a>(modal: DetailModal, stats: &'a TelemetrySnapshot) -> Element
         ..Default::default()
     });
 
-    let card = container(
-        column![
-            header,
-            scrollable(container(body).padding(24).width(Length::Fill))
-                .height(Length::Shrink)
-                .style(dark_scrollable),
-        ],
-    )
+    let card = container(column![
+        header,
+        scrollable(container(body).padding(24).width(Length::Fill))
+            .height(Length::Shrink)
+            .style(dark_scrollable),
+    ])
     .width(Length::Fixed(680.0))
     .max_height(620.0)
     .style(modal_card);
@@ -490,21 +551,21 @@ fn cpu_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg>
                 .style(dark_card),
             );
         }
-        col = col.push(
-            column![
-                text("LOAD AVERAGE").size(11).color(TEXT_SECONDARY),
-                cards,
-            ]
-            .spacing(8),
-        );
+        col = col
+            .push(column![text("LOAD AVERAGE").size(11).color(TEXT_SECONDARY), cards,].spacing(8));
     }
 
     if !stats.tasks_line.is_empty() {
         col = col.push(
-            container(text(&stats.tasks_line).size(12).font(FONT_MONO).color(TEXT_LIGHT))
-                .padding(12)
-                .width(Length::Fill)
-                .style(dark_card),
+            container(
+                text(&stats.tasks_line)
+                    .size(12)
+                    .font(FONT_MONO)
+                    .color(TEXT_LIGHT),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .style(dark_card),
         );
     }
 
@@ -531,7 +592,10 @@ fn cpu_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg>
                     container(
                         column![
                             row![
-                                text(&core.id).size(12).font(FONT_MONO).color(TEXT_SECONDARY),
+                                text(&core.id)
+                                    .size(12)
+                                    .font(FONT_MONO)
+                                    .color(TEXT_SECONDARY),
                                 space().width(Length::Fill),
                                 text(format!("{:.1}%", core.pct))
                                     .size(12)
@@ -600,9 +664,8 @@ fn cpu_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg>
             }
             grid = grid.push(r);
         }
-        col = col.push(
-            column![text("TEMPERATURE").size(11).color(TEXT_SECONDARY), grid].spacing(8),
-        );
+        col =
+            col.push(column![text("TEMPERATURE").size(11).color(TEXT_SECONDARY), grid].spacing(8));
     } else {
         col = col.push(
             column![
@@ -688,8 +751,20 @@ fn mem_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg>
     if m.swap_total_mb > 0.0 {
         col = col
             .push(text("SWAP").size(11).color(TEXT_SECONDARY))
-            .push(metric_bar("Swap Used", m.swap_used_mb, m.swap_total_mb, " MB", false))
-            .push(metric_bar("Swap Free", m.swap_free_mb, m.swap_total_mb, " MB", true));
+            .push(metric_bar(
+                "Swap Used",
+                m.swap_used_mb,
+                m.swap_total_mb,
+                " MB",
+                false,
+            ))
+            .push(metric_bar(
+                "Swap Free",
+                m.swap_free_mb,
+                m.swap_total_mb,
+                " MB",
+                true,
+            ));
     }
 
     col.into()
@@ -732,11 +807,17 @@ fn disk_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg
                     ],
                     progress_bar(d.pct, 100.0, bar_col, 10.0),
                     row![
-                        text(format!("Used: {}", d.used)).size(12).color(TEXT_SECONDARY),
+                        text(format!("Used: {}", d.used))
+                            .size(12)
+                            .color(TEXT_SECONDARY),
                         space().width(Length::Fill),
-                        text(format!("Free: {}", d.avail)).size(12).color(TEXT_SECONDARY),
+                        text(format!("Free: {}", d.avail))
+                            .size(12)
+                            .color(TEXT_SECONDARY),
                         space().width(Length::Fill),
-                        text(format!("Total: {}", d.size)).size(12).color(TEXT_SECONDARY),
+                        text(format!("Total: {}", d.size))
+                            .size(12)
+                            .color(TEXT_SECONDARY),
                         space().width(Length::Fill),
                         text(format!("{:.0}%", d.pct))
                             .size(12)
@@ -881,18 +962,37 @@ fn gpu_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg>
 
 fn net_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg> {
     if stats.net_interfaces.is_empty() {
-        return container(text("Waiting for network data...").size(14).color(TEXT_MUTED))
-            .center_x(Length::Fill)
-            .padding(24)
-            .into();
+        return container(
+            text("Waiting for network data...")
+                .size(14)
+                .color(TEXT_MUTED),
+        )
+        .center_x(Length::Fill)
+        .padding(24)
+        .into();
     }
 
     let hdr = row![
-        text("INTERFACE").size(11).color(TEXT_MUTED).width(Length::FillPortion(2)),
-        text("↓ SPEED").size(11).color(GREEN_400).width(Length::FillPortion(2)),
-        text("↑ SPEED").size(11).color(BLUE_400).width(Length::FillPortion(2)),
-        text("TOTAL RX").size(11).color(TEXT_MUTED).width(Length::FillPortion(2)),
-        text("TOTAL TX").size(11).color(TEXT_MUTED).width(Length::FillPortion(2)),
+        text("INTERFACE")
+            .size(11)
+            .color(TEXT_MUTED)
+            .width(Length::FillPortion(2)),
+        text("↓ SPEED")
+            .size(11)
+            .color(GREEN_400)
+            .width(Length::FillPortion(2)),
+        text("↑ SPEED")
+            .size(11)
+            .color(BLUE_400)
+            .width(Length::FillPortion(2)),
+        text("TOTAL RX")
+            .size(11)
+            .color(TEXT_MUTED)
+            .width(Length::FillPortion(2)),
+        text("TOTAL TX")
+            .size(11)
+            .color(TEXT_MUTED)
+            .width(Length::FillPortion(2)),
     ]
     .padding([0, 12]);
 
@@ -919,7 +1019,10 @@ fn net_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg>
                                 snap: true,
                                 ..Default::default()
                             }),
-                        text(&iface.iface).size(13).font(FONT_MONO_BOLD).color(TEXT_PRIMARY),
+                        text(&iface.iface)
+                            .size(13)
+                            .font(FONT_MONO_BOLD)
+                            .color(TEXT_PRIMARY),
                     ]
                     .spacing(8)
                     .align_y(alignment::Vertical::Center)
@@ -953,9 +1056,13 @@ fn net_modal_body<'a>(stats: &'a TelemetrySnapshot) -> Element<'a, DashboardMsg>
         );
     }
     col = col.push(
-        container(text("Speed updates every 3 seconds").size(11).color(TEXT_MUTED))
-            .center_x(Length::Fill)
-            .padding([8, 0]),
+        container(
+            text("Speed updates every 3 seconds")
+                .size(11)
+                .color(TEXT_MUTED),
+        )
+        .center_x(Length::Fill)
+        .padding([8, 0]),
     );
     col.into()
 }
@@ -996,12 +1103,7 @@ fn metric_bar<'a>(
     .into()
 }
 
-fn progress_bar<'a>(
-    value: f32,
-    max: f32,
-    color: Color,
-    height: f32,
-) -> Element<'a, DashboardMsg> {
+fn progress_bar<'a>(value: f32, max: f32, color: Color, height: f32) -> Element<'a, DashboardMsg> {
     let pct = if max > 0.0 {
         (value / max).clamp(0.0, 1.0)
     } else {
@@ -1056,4 +1158,51 @@ fn progress_bar<'a>(
             ..Default::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_drawn_as_zero_before_the_first_reading() {
+        let st = DashboardState::default();
+        let (notice, gauges) = st.notice();
+        assert!(notice.expect("says it is waiting").contains("Waiting"));
+        assert!(!gauges, "no 0% gauges before any data");
+    }
+
+    #[test]
+    fn a_reading_shows_the_gauges_without_a_notice() {
+        let mut st = DashboardState::default();
+        st.set_stats(TelemetrySnapshot::default());
+        assert_eq!(st.notice(), (None, true));
+    }
+
+    #[test]
+    fn a_server_without_statistics_says_so() {
+        let mut st = DashboardState {
+            active_modal: Some(DetailModal::Cpu),
+            ..Default::default()
+        };
+        st.set_unavailable("no /proc".into());
+        let (notice, gauges) = st.notice();
+        let notice = notice.expect("explains");
+        assert!(notice.contains("not available") && notice.contains("no /proc"));
+        assert!(!gauges);
+        assert_eq!(st.active_modal, None);
+    }
+
+    #[test]
+    fn a_later_failure_keeps_the_last_reading_and_marks_it_old() {
+        let mut st = DashboardState::default();
+        st.set_stats(TelemetrySnapshot::default());
+        st.set_unavailable("timed out".into());
+        let (notice, gauges) = st.notice();
+        assert!(notice.expect("explains").contains("last reading"));
+        assert!(gauges);
+        // And it recovers.
+        st.set_stats(TelemetrySnapshot::default());
+        assert_eq!(st.notice(), (None, true));
+    }
 }

@@ -291,13 +291,97 @@ pub fn handle_titlebar_action<M>(id: window::Id, msg: TitleBarMsg) -> iced::Task
     }
 }
 
-pub fn open_url_in_browser(url: &str) {
+/// True for a plain `http://` or `https://` address that is safe to hand to the
+/// system's URL handler. Some of these strings come from the network (release
+/// metadata), so anything else is refused: other schemes, local paths, and text
+/// with spaces, quotes or control characters.
+pub fn is_openable_url(url: &str) -> bool {
+    if url.len() > 2048 {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    if url.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '"' | '\'' | '`' | '<' | '>' | '\\' | '^' | '|')
+    }) {
+        return false;
+    }
+    // A host must follow the scheme.
+    rest.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '[')
+}
+
+/// Opens `url` in the default browser. Returns false when the address was refused
+/// or the browser could not be started.
+pub fn open_url_in_browser(url: &str) -> bool {
+    if !is_openable_url(url) {
+        log::warn!("Refused to open a link that is not a plain http(s) address");
+        return false;
+    }
+    // No shell is involved on any platform, so `&` and friends in a query string are
+    // passed through as text.
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
+    let spawned = std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
         .spawn();
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let spawned = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
+    match spawned {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("Could not open the browser: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_openable_url;
+
+    #[test]
+    fn accepts_plain_web_addresses() {
+        assert!(is_openable_url(
+            "https://github.com/TheLunatic1/Glyph/releases/latest"
+        ));
+        assert!(is_openable_url("http://127.0.0.1:8080/"));
+        assert!(is_openable_url("HTTPS://example.com/a?b=1&c=2#frag"));
+        assert!(is_openable_url("http://[::1]:3000/"));
+    }
+
+    #[test]
+    fn refuses_everything_else() {
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ms-msdt:/id",
+            "C:\\Windows\\System32\\calc.exe",
+            "\\\\server\\share\\x.exe",
+            "https://",
+            "https:///nohost",
+            "https://example.com/a b",
+            "https://example.com/\"&calc",
+            "https://example.com/x\n",
+            "https://example.com/a^b",
+            "https://example.com/a|b",
+            " https://example.com",
+        ] {
+            assert!(!is_openable_url(bad), "{bad:?} must be refused");
+        }
+        assert!(!is_openable_url(&format!(
+            "https://example.com/{}",
+            "a".repeat(3000)
+        )));
+    }
 }

@@ -1,8 +1,30 @@
 name: Release Glyph
 
-# Triggers:
-#   1. Auto — on push to main touching Cargo.toml (reads workspace version, tags if new, builds + publishes)
-#   2. Manual — workflow_dispatch with optional custom tag override
+# How a release happens
+#
+#   prepare  decides whether there is anything to release and which commit it is
+#   ci       runs the whole CI workflow (fmt, clippy -D warnings, full test suite
+#            on Windows, macOS and Linux, dependency checks) for that commit
+#   build    builds and packages on the three systems with a read-only token and
+#            hands the files over as workflow artifacts
+#   publish  runs only if every job above succeeded: checks that every expected
+#            file and its checksum are present, uploads everything to a DRAFT
+#            release, creates the tag, and only then makes the release public
+#
+# So `releases/latest` never points at a release that is missing files or
+# SHA256SUMS.txt, a failed build leaves no tag and no public release behind,
+# and the assets of a published release are never replaced.
+#
+# Triggers
+#   push to main that changes the version in Cargo.toml (other edits to that
+#     file do nothing)
+#   manual run ("Run workflow"): releases v<Cargo.toml version>, or the tag
+#     typed in. If that tag already exists, the commit it points at is built.
+#     A tag without a published release is only left behind when publish
+#     failed after creating the tag; a manual run, or re-running the failed
+#     publish job (which checks for the tag again), finishes it. The tag must equal
+#     v<version in that commit's Cargo.toml>, because that is the version the
+#     binaries report.
 on:
   push:
     branches: [main]
@@ -11,91 +33,205 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (e.g. v3.0.0) — leave empty to use version in Cargo.toml'
+        description: 'Tag to release, e.g. v3.0.4. Must equal v<version in Cargo.toml>. Empty = use Cargo.toml.'
         required: false
         type: string
 
+# Each job asks for exactly what it needs.
+permissions: {}
+
+# One release at a time; a running release is never cancelled half-way.
+# Only one run can wait behind it: GitHub cancels a waiting run as soon as a
+# newer one joins the group. A release whose run shows as cancelled this way
+# was never built; release it with "Run workflow" (tag v<version>).
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
+  # Build inputs that are not Cargo dependencies. Each is pinned and checked
+  # before use; change the pin and its checksum together.
+  LIBZT_REPO: https://github.com/zerotier/libzt.git
+  LIBZT_COMMIT: a6f6886a8c8c07249f9e5d0cae431848727fe845 # tag 1.8.10
+  LIBZT_WIN_X64_SHA256: e03f95c2acf6eedca449c7b610f2dfd4e415ea010f4ddf76b73ed31d2520cbe1 # assets/libzt/win-x64/libzt.dll, see assets/libzt/PROVENANCE.md
+  APPIMAGETOOL_VERSION: 1.9.1
+  APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 # appimagetool-x86_64.AppImage
+  APPIMAGE_RUNTIME_VERSION: '20251108'
+  APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d # runtime-x86_64
+  NSIS_CHOCO_VERSION: '3.10' # only used if the runner image has no NSIS
 
 jobs:
   prepare:
+    name: Decide what to release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
     outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
-      should_build: ${{ steps.decide.outputs.should_build }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      tag_exists: ${{ steps.resolve.outputs.tag_exists }}
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Read workspace version from Cargo.toml
-        id: pkg
-        run: |
-          VER=$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve target tag
+      - name: Resolve tag, version and commit
         id: resolve
+        shell: bash
+        env:
+          # Passed through the environment, never pasted into the script text.
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "${{ github.event.inputs.tag }}" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="v${{ steps.pkg.outputs.version }}"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
 
-      - name: Check tag and decide whether to build
-        id: decide
-        run: |
-          TAG="${{ steps.resolve.outputs.tag }}"
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists."
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              echo "should_build=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "should_build=false" >> "$GITHUB_OUTPUT"
+          # Version from [workspace.package] in the Cargo.toml of a given commit.
+          manifest_version() {
+            git show "$1:Cargo.toml" | awk '
+              /^\[workspace\.package\]/ { in_pkg = 1; next }
+              /^\[/ { in_pkg = 0 }
+              in_pkg && !found && /^version[[:space:]]*=/ {
+                gsub(/^[^"]*"|".*$/, "")
+                print
+                found = 1
+              }'
+          }
+          skip() {
+            echo "::notice::$1"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          die() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            VERSION="$(manifest_version "$HEAD_SHA")"
+            [ -n "$VERSION" ] || die "Could not read the version from [workspace.package] in Cargo.toml."
+            TAG="v$VERSION"
+            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              skip "The commit before this push is not available (new branch or force push), so a version change cannot be confirmed. Use 'Run workflow' to release $TAG."
             fi
+            PREVIOUS="$(manifest_version "$BEFORE_SHA" 2>/dev/null || true)"
+            if [ "$PREVIOUS" = "$VERSION" ]; then
+              skip "Cargo.toml changed but the version is still $VERSION. Nothing to release."
+            fi
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
           else
-            echo "Creating release tag $TAG"
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git tag "$TAG"
-            git push origin "$TAG"
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            TAG="v$(manifest_version "$HEAD_SHA")"
           fi
+
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+            die "The tag to release must look like v1.2.3 or v1.2.3-rc.1."
+          fi
+          VERSION="${TAG#v}"
+
+          if SHA="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
+            if [ "$EVENT_NAME" = "push" ]; then
+              skip "Tag $TAG already exists. Nothing to release."
+            fi
+            # A manual run for an existing tag builds what the tag points at,
+            # not whatever the branch has moved on to.
+            TAG_EXISTS=true
+          else
+            SHA="$HEAD_SHA"
+            TAG_EXISTS=false
+            if ! git merge-base --is-ancestor "$SHA" origin/main; then
+              die "Commit $SHA is not on main. New release tags are only created for commits on main."
+            fi
+          fi
+
+          MANIFEST_VERSION="$(manifest_version "$SHA")"
+          if [ "$MANIFEST_VERSION" != "$VERSION" ]; then
+            die "Tag $TAG does not match the Cargo.toml version ($MANIFEST_VERSION) of commit $SHA. The binaries report the Cargo.toml version, so the two must agree."
+          fi
+
+          # Published assets are never replaced. (A leftover draft from a failed
+          # run is not visible to this read-only token; the publish job deals
+          # with it.)
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG")"
+          case "$CODE" in
+            404) ;;
+            200) die "Release $TAG is already published. Its files are never replaced: bump the version in Cargo.toml and release that instead." ;;
+            *) die "Could not tell whether release $TAG already exists (HTTP $CODE). Not continuing." ;;
+          esac
+
+          {
+            echo "should_build=true"
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "sha=$SHA"
+            echo "tag_exists=$TAG_EXISTS"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::Releasing $TAG from commit $SHA (tag already exists: $TAG_EXISTS)"
+
+  ci:
+    name: CI gate
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
 
   build:
+    name: Build (${{ matrix.name }})
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    # Read-only: nothing that compiles third-party code can touch the release.
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        include:
+          - os: windows-latest
+            name: windows
+          - os: macos-latest
+            name: macos
+          - os: ubuntu-latest
+            name: linux
+    env:
+      # Validated by the prepare job (vMAJOR.MINOR.PATCH[-pre]).
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VER: ${{ needs.prepare.outputs.version }}
 
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Checkout the commit being released
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+      # No build cache is restored here on purpose: release binaries are built
+      # from the checkout and the locked dependencies only.
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-12-05)
+        with:
+          toolchain: stable
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install Linux GUI dependencies
         if: matrix.os == 'ubuntu-latest'
+        shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -114,29 +250,68 @@ jobs:
             libfontconfig1-dev \
             cmake \
             clang \
-            pkg-config \
-            wget
+            pkg-config
 
-      - name: Build & Package Windows Release (Installer, Standalone, Zip, Metadata)
+      # ----------------------------------------------------------------- Windows
+      - name: Build Windows binaries
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          $tag = "${{ needs.prepare.outputs.tag }}"
-          $ver = "${{ needs.prepare.outputs.version }}"
-          cargo test -p glyph-core embedded_libzt_loads_and_generates_offline_identity
+          # The Windows libzt is a committed binary (see assets/libzt/PROVENANCE.md).
+          # Refuse to embed it if it is not byte-for-byte the recorded file.
+          $dll = (Get-FileHash assets/libzt/win-x64/libzt.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($dll -ne $env:LIBZT_WIN_X64_SHA256) {
+            throw "assets/libzt/win-x64/libzt.dll has SHA-256 $dll, expected $env:LIBZT_WIN_X64_SHA256"
+          }
+
+          cargo test --locked -p glyph-core embedded_libzt_loads_and_generates_offline_identity
           if ($LASTEXITCODE -ne 0) { throw "Embedded ZeroTier self-test failed with exit code $LASTEXITCODE" }
-          cargo build --workspace --release
+          cargo build --locked --workspace --release
           if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed with exit code $LASTEXITCODE" }
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
           New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
-          Copy-Item target/release/glyph-desktop.exe "dist/Glyph-$tag-windows-x64.exe"
-          Copy-Item target/release/glyph-cli.exe "dist/Glyph-$tag-windows-x64-cli.exe"
           Copy-Item target/release/glyph-desktop.exe dist/stage/Glyph.exe
           Copy-Item target/release/glyph-cli.exe dist/stage/glyph-cli.exe
           Copy-Item target/release/glyph-mcp.exe dist/stage/glyph-mcp.exe
           if ((Get-Item dist/stage/Glyph.exe).Length -le (Get-Item dist/stage/glyph-cli.exe).Length) {
             throw "Desktop vs CLI binary sanity check failed in dist/stage"
           }
+
+      # DISABLED: Authenticode signing of the Windows binaries.
+      # Needs a code-signing certificate that only the repository owner can
+      # obtain. It must run here, after the build and before anything is
+      # packaged or hashed, so the zip, the installer and SHA256SUMS.txt all
+      # describe the signed files. Certificates issued since 2023 live on a
+      # hardware token or a cloud HSM, so in practice this means a signing
+      # service (Azure Trusted Signing, SignPath, ...) rather than a .pfx file;
+      # replace the signtool call accordingly. Secrets expected by this sketch:
+      #   WINDOWS_CERT_PFX_BASE64   the certificate with its private key, base64
+      #   WINDOWS_CERT_PASSWORD     its password
+      #
+      # - name: Authenticode-sign Windows binaries
+      #   if: matrix.os == 'windows-latest'
+      #   shell: pwsh
+      #   env:
+      #     WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      #     WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+      #   run: |
+      #     if (-not $env:WINDOWS_CERT_PFX_BASE64) { throw "Signing certificate secret is missing" }
+      #     $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+      #     [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+      #     $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+      #     & $signtool sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+      #       dist/stage/Glyph.exe dist/stage/glyph-cli.exe dist/stage/glyph-mcp.exe
+      #     if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+      #     Remove-Item $pfx
+
+      - name: Package Windows release (standalone, zip, installer)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $tag = $env:TAG
+          $ver = $env:VER
+          Copy-Item dist/stage/Glyph.exe "dist/Glyph-$tag-windows-x64.exe"
+          Copy-Item dist/stage/glyph-cli.exe "dist/Glyph-$tag-windows-x64-cli.exe"
           Compress-Archive -Path dist/stage/* -DestinationPath "dist/Glyph-$tag-windows-x64.zip" -Force
 
           $makensis = (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
@@ -144,12 +319,30 @@ jobs:
             $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           }
           if (-not $makensis) {
-            choco install nsis -y --no-progress
+            choco install nsis -y --no-progress --version $env:NSIS_CHOCO_VERSION
+            if ($LASTEXITCODE -ne 0) { throw "Installing NSIS failed with exit code $LASTEXITCODE" }
             $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           }
           & $makensis "/DAPP_VERSION=$ver" scripts/installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "NSIS build failed with exit code $LASTEXITCODE" }
 
+      # DISABLED: Authenticode signing of the installer itself (same certificate
+      # and secrets as above). Must run before the checksums below are written.
+      # The uninstaller that NSIS embeds stays unsigned unless installer.nsi is
+      # changed to sign it at compile time (!uninstfinalize).
+      #
+      # - name: Authenticode-sign the installer
+      #   if: matrix.os == 'windows-latest'
+      #   shell: pwsh
+      #   run: |
+      #     & $signtool sign ... "dist/Glyph-Setup-$env:VER.exe"
+
+      - name: Write Windows update metadata and checksums
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $tag = $env:TAG
+          $ver = $env:VER
           python scripts/gen_update_metadata.py `
             --manifest dist/latest.yml `
             --version "$ver" `
@@ -157,44 +350,59 @@ jobs:
             --notes RELEASE_NOTES.md `
             --sha256-out dist/sha256-windows.txt `
             --sha256-files "dist/Glyph-Setup-$ver.exe" "dist/Glyph-$tag-windows-x64.exe" "dist/Glyph-$tag-windows-x64-cli.exe" "dist/Glyph-$tag-windows-x64.zip"
+          if ($LASTEXITCODE -ne 0) { throw "gen_update_metadata.py failed with exit code $LASTEXITCODE" }
 
-      - name: Build & Package macOS Universal (.app + .dmg + .zip + Metadata)
+          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
+          Move-Item -Path @(
+            "dist/Glyph-Setup-$ver.exe",
+            "dist/Glyph-$tag-windows-x64.exe",
+            "dist/Glyph-$tag-windows-x64-cli.exe",
+            "dist/Glyph-$tag-windows-x64.zip",
+            "dist/latest.yml",
+            "dist/sha256-windows.txt"
+          ) -Destination dist/release
+
+      # ------------------------------------------------------------------- macOS
+      - name: Build macOS universal binaries and Glyph.app
         if: matrix.os == 'macos-latest'
+        shell: bash
         run: |
-          TAG="${{ needs.prepare.outputs.tag }}"
-          VER="${{ needs.prepare.outputs.version }}"
-          git clone --depth 1 --branch 1.8.10 --recurse-submodules https://github.com/zerotier/libzt.git /tmp/libzt-src
-          cmake -S /tmp/libzt-src -B /tmp/libzt-arm64 \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-            -DBUILD_SHARED_LIB=ON \
-            -DBUILD_STATIC_LIB=OFF \
-            -DBUILD_HOST_SELFTEST=OFF \
-            -DBUILD_HOST_EXAMPLES=OFF \
-            -DALLOW_INSTALL_TARGET=OFF
-          cmake --build /tmp/libzt-arm64 --target zt-shared -j 4
-          strip -x /tmp/libzt-arm64/lib/libzt.dylib || true
-          codesign --force --sign - /tmp/libzt-arm64/lib/libzt.dylib
+          set -euo pipefail
+          # libzt at one exact commit. Git verifies the content against that
+          # hash, and the commit fixes the submodule revisions too.
+          LIBZT_SRC="$RUNNER_TEMP/libzt-src"
+          git init -q "$LIBZT_SRC"
+          git -C "$LIBZT_SRC" remote add origin "$LIBZT_REPO"
+          git -C "$LIBZT_SRC" fetch -q --depth 1 origin "$LIBZT_COMMIT"
+          git -C "$LIBZT_SRC" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$LIBZT_SRC" rev-parse HEAD)" = "$LIBZT_COMMIT"
+          git -C "$LIBZT_SRC" submodule update --init --recursive --depth 1
 
-          cmake -S /tmp/libzt-src -B /tmp/libzt-x64 \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-            -DBUILD_SHARED_LIB=ON \
-            -DBUILD_STATIC_LIB=OFF \
-            -DBUILD_HOST_SELFTEST=OFF \
-            -DBUILD_HOST_EXAMPLES=OFF \
-            -DALLOW_INSTALL_TARGET=OFF
-          cmake --build /tmp/libzt-x64 --target zt-shared -j 4
-          strip -x /tmp/libzt-x64/lib/libzt.dylib || true
-          codesign --force --sign - /tmp/libzt-x64/lib/libzt.dylib
+          # If Developer ID signing is enabled below, sign these two libzt.dylib
+          # files with the same identity instead of ad-hoc (`--sign -`): they are
+          # embedded in the binaries and loaded at runtime, and the hardened
+          # runtime refuses a library signed by someone else.
+          for arch in arm64 x86_64; do
+            cmake -S "$LIBZT_SRC" -B "$RUNNER_TEMP/libzt-$arch" \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="$arch" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+              -DBUILD_SHARED_LIB=ON \
+              -DBUILD_STATIC_LIB=OFF \
+              -DBUILD_HOST_SELFTEST=OFF \
+              -DBUILD_HOST_EXAMPLES=OFF \
+              -DALLOW_INSTALL_TARGET=OFF
+            cmake --build "$RUNNER_TEMP/libzt-$arch" --target zt-shared -j 4
+            strip -x "$RUNNER_TEMP/libzt-$arch/lib/libzt.dylib" || true
+            codesign --force --sign - "$RUNNER_TEMP/libzt-$arch/lib/libzt.dylib"
+          done
+          ZT_ARM64="$RUNNER_TEMP/libzt-arm64/lib/libzt.dylib"
+          ZT_X64="$RUNNER_TEMP/libzt-x86_64/lib/libzt.dylib"
 
-          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-arm64/lib/libzt.dylib cargo test -p glyph-core --target aarch64-apple-darwin embedded_libzt_loads_and_generates_offline_identity
-          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-arm64/lib/libzt.dylib cargo build --workspace --release --target aarch64-apple-darwin
-          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-x64/lib/libzt.dylib cargo build --workspace --release --target x86_64-apple-darwin
+          GLYPH_LIBZT_EMBED_PATH="$ZT_ARM64" cargo test --locked -p glyph-core --target aarch64-apple-darwin embedded_libzt_loads_and_generates_offline_identity
+          GLYPH_LIBZT_EMBED_PATH="$ZT_ARM64" cargo build --locked --workspace --release --target aarch64-apple-darwin
+          GLYPH_LIBZT_EMBED_PATH="$ZT_X64" cargo build --locked --workspace --release --target x86_64-apple-darwin
 
           mkdir -p "dist/Glyph.app/Contents/MacOS" "dist/Glyph.app/Contents/Resources"
           lipo -create \
@@ -213,9 +421,6 @@ jobs:
           GUI_SZ=$(stat -f%z "dist/Glyph.app/Contents/MacOS/Glyph")
           CLI_SZ=$(stat -f%z "dist/Glyph.app/Contents/MacOS/glyph-cli")
           test "$GUI_SZ" -gt "$CLI_SZ"
-          mkdir -p dist/cli-macos
-          cp "dist/Glyph.app/Contents/MacOS/glyph-cli" dist/cli-macos/glyph-cli
-          tar -czf "dist/Glyph-$TAG-macos-universal-cli.tar.gz" -C dist/cli-macos .
           cp assets/logo.png "dist/Glyph.app/Contents/Resources/logo.png"
           cp scripts/legacy-mcp-shim.cjs "dist/Glyph.app/Contents/Resources/mcp.js"
           chmod +x "dist/Glyph.app/Contents/Resources/mcp.js"
@@ -245,8 +450,61 @@ jobs:
             '</dict>' \
             '</plist>' > "dist/Glyph.app/Contents/Info.plist"
 
+          # Ad-hoc signature: lets the app run on Apple Silicon, proves nothing
+          # about who built it. Gatekeeper still warns on first launch.
           codesign --force --deep --sign - "dist/Glyph.app"
           codesign --verify --deep --strict "dist/Glyph.app"
+
+      # DISABLED: Developer ID signing and notarization.
+      # Needs a paid Apple Developer account that only the repository owner can
+      # hold. It replaces the ad-hoc signature above and must run here, before
+      # the .zip, .dmg and CLI tarball are made, so they contain the signed and
+      # stapled app. Secrets expected by this sketch:
+      #   MACOS_CERT_P12_BASE64     "Developer ID Application" certificate + key, base64
+      #   MACOS_CERT_PASSWORD       its password
+      #   MACOS_SIGNING_IDENTITY    e.g. "Developer ID Application: Name (TEAMID)"
+      #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarytool (app-specific password)
+      #
+      # - name: Sign with Developer ID and notarize
+      #   if: matrix.os == 'macos-latest'
+      #   shell: bash
+      #   env:
+      #     MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+      #     MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      #     MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      #     APPLE_ID: ${{ secrets.APPLE_ID }}
+      #     APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      #     APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      #   run: |
+      #     set -euo pipefail
+      #     KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+      #     KEYCHAIN_PASSWORD="$(uuidgen)"
+      #     echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+      #     security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+      #     security set-keychain-settings -lut 21600 "$KEYCHAIN"
+      #     security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+      #     security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+      #     security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+      #     security list-keychain -d user -s "$KEYCHAIN"
+      #     for bin in glyph-cli glyph-mcp Glyph; do
+      #       codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "dist/Glyph.app/Contents/MacOS/$bin"
+      #     done
+      #     codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "dist/Glyph.app"
+      #     codesign --verify --deep --strict "dist/Glyph.app"
+      #     ditto -c -k --keepParent "dist/Glyph.app" "$RUNNER_TEMP/notarize.zip"
+      #     xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+      #     xcrun stapler staple "dist/Glyph.app"
+      #     security delete-keychain "$KEYCHAIN"
+      #     rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Package macOS release (.zip, .dmg, CLI tarball, metadata)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/cli-macos
+          cp "dist/Glyph.app/Contents/MacOS/glyph-cli" dist/cli-macos/glyph-cli
+          tar -czf "dist/Glyph-$TAG-macos-universal-cli.tar.gz" -C dist/cli-macos .
 
           ditto -c -k --keepParent "dist/Glyph.app" "dist/Glyph-$TAG-macos-universal.zip"
           rm -rf dist/dmg-stage && mkdir -p dist/dmg-stage
@@ -265,13 +523,30 @@ jobs:
             --sha256-out dist/sha256-macos.txt \
             --sha256-files "dist/Glyph-$TAG-macos-universal.dmg" "dist/Glyph-$TAG-macos-universal.zip" "dist/Glyph-$TAG-macos-universal-cli.tar.gz"
 
+          mkdir -p dist/release
+          mv "dist/Glyph-$TAG-macos-universal.dmg" \
+            "dist/Glyph-$TAG-macos-universal.zip" \
+            "dist/Glyph-$TAG-macos-universal-cli.tar.gz" \
+            dist/latest-mac.yml \
+            dist/sha256-macos.txt \
+            dist/release/
+
+      # ------------------------------------------------------------------- Linux
       - name: Build & Package Linux (.tar.gz + .AppImage + Metadata)
         if: matrix.os == 'ubuntu-latest'
+        shell: bash
         run: |
-          TAG="${{ needs.prepare.outputs.tag }}"
-          VER="${{ needs.prepare.outputs.version }}"
-          git clone --depth 1 --branch 1.8.10 --recurse-submodules https://github.com/zerotier/libzt.git /tmp/libzt-src
-          cmake -S /tmp/libzt-src -B /tmp/libzt-linux \
+          set -euo pipefail
+          # libzt at one exact commit (see the macOS step).
+          LIBZT_SRC="$RUNNER_TEMP/libzt-src"
+          git init -q "$LIBZT_SRC"
+          git -C "$LIBZT_SRC" remote add origin "$LIBZT_REPO"
+          git -C "$LIBZT_SRC" fetch -q --depth 1 origin "$LIBZT_COMMIT"
+          git -C "$LIBZT_SRC" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$LIBZT_SRC" rev-parse HEAD)" = "$LIBZT_COMMIT"
+          git -C "$LIBZT_SRC" submodule update --init --recursive --depth 1
+
+          cmake -S "$LIBZT_SRC" -B "$RUNNER_TEMP/libzt-linux" \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang \
@@ -281,11 +556,12 @@ jobs:
             -DBUILD_HOST_SELFTEST=OFF \
             -DBUILD_HOST_EXAMPLES=OFF \
             -DALLOW_INSTALL_TARGET=OFF
-          cmake --build /tmp/libzt-linux --target zt-shared -j 4
-          strip --strip-unneeded /tmp/libzt-linux/lib/libzt.so || true
+          cmake --build "$RUNNER_TEMP/libzt-linux" --target zt-shared -j 4
+          ZT_SO="$RUNNER_TEMP/libzt-linux/lib/libzt.so"
+          strip --strip-unneeded "$ZT_SO" || true
 
-          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-linux/lib/libzt.so cargo test -p glyph-core embedded_libzt_loads_and_generates_offline_identity
-          GLYPH_LIBZT_EMBED_PATH=/tmp/libzt-linux/lib/libzt.so cargo build --workspace --release
+          GLYPH_LIBZT_EMBED_PATH="$ZT_SO" cargo test --locked -p glyph-core embedded_libzt_loads_and_generates_offline_identity
+          GLYPH_LIBZT_EMBED_PATH="$ZT_SO" cargo build --locked --workspace --release
           mkdir -p dist/tarball dist/cli-tarball dist/AppDir/usr/bin
           cp target/release/glyph-desktop target/release/glyph-mcp target/release/glyph-cli assets/logo.png dist/tarball/
           tar -czf "dist/Glyph-$TAG-linux-x64.tar.gz" -C dist/tarball .
@@ -311,9 +587,20 @@ jobs:
             'exec "$HERE/usr/bin/glyph-desktop" "$@"' > dist/AppDir/AppRun
           chmod +x dist/AppDir/AppRun
 
-          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O dist/appimagetool
-          chmod +x dist/appimagetool
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./dist/appimagetool dist/AppDir "dist/Glyph-$TAG-linux-x64.AppImage"
+          # appimagetool, and the runtime it puts at the front of the shipped
+          # AppImage, at fixed releases. Both are checked before the tool runs.
+          # Passing --runtime-file stops appimagetool downloading a runtime itself.
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-x86_64.AppImage"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/appimage-runtime" \
+            "https://github.com/AppImage/type2-runtime/releases/download/$APPIMAGE_RUNTIME_VERSION/runtime-x86_64"
+          printf '%s  %s\n' \
+            "$APPIMAGETOOL_SHA256" "$RUNNER_TEMP/appimagetool" \
+            "$APPIMAGE_RUNTIME_SHA256" "$RUNNER_TEMP/appimage-runtime" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/appimagetool" \
+            --runtime-file "$RUNNER_TEMP/appimage-runtime" \
+            dist/AppDir "dist/Glyph-$TAG-linux-x64.AppImage"
 
           python3 scripts/gen_update_metadata.py \
             --manifest dist/latest-linux.yml \
@@ -323,77 +610,233 @@ jobs:
             --sha256-out dist/sha256-linux.txt \
             --sha256-files "dist/Glyph-$TAG-linux-x64.tar.gz" "dist/Glyph-$TAG-linux-x64-cli.tar.gz" "dist/Glyph-$TAG-linux-x64.AppImage"
 
-      - name: Upload per-OS SHA-256 checksums
-        uses: actions/upload-artifact@v4
-        with:
-          name: sha256-${{ matrix.os }}
-          path: dist/sha256-*.txt
-          retention-days: 1
+          mkdir -p dist/release
+          mv "dist/Glyph-$TAG-linux-x64.tar.gz" \
+            "dist/Glyph-$TAG-linux-x64-cli.tar.gz" \
+            "dist/Glyph-$TAG-linux-x64.AppImage" \
+            dist/latest-linux.yml \
+            dist/sha256-linux.txt \
+            dist/release/
 
-      - name: Publish to GitHub Releases (Windows)
-        if: matrix.os == 'windows-latest'
-        uses: softprops/action-gh-release@v2
+      - name: Hand the packaged files to the publish job
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          body_path: RELEASE_NOTES.md
-          generate_release_notes: true
-          files: |
-            dist/*.exe
-            dist/*.zip
-            dist/latest.yml
+          name: release-${{ matrix.name }}
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
-      - name: Publish to GitHub Releases (macOS)
-        if: matrix.os == 'macos-latest'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          body_path: RELEASE_NOTES.md
-          generate_release_notes: true
-          files: |
-            dist/*.dmg
-            dist/*.zip
-            dist/*.tar.gz
-            dist/latest-mac.yml
-
-      - name: Publish to GitHub Releases (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          body_path: RELEASE_NOTES.md
-          generate_release_notes: true
-          files: |
-            dist/*.tar.gz
-            dist/*.AppImage
-            dist/latest-linux.yml
-
-  finalize:
-    needs: [prepare, build]
+  publish:
+    name: Publish release
+    needs: [prepare, ci, build]
+    # Runs only when prepare, the CI gate and all three builds succeeded.
     if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The only job that can write to the repository. It runs no third-party
+    # action and compiles nothing.
     permissions:
       contents: write
+    # Optional manual approval: create an environment called "release" under
+    # Settings > Environments, add yourself as a required reviewer, then
+    # uncomment the next line. Every release then waits here for your click.
+    # environment: release
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VER: ${{ needs.prepare.outputs.version }}
+      SHA: ${{ needs.prepare.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Download per-OS checksum artifacts
-        uses: actions/download-artifact@v4
+      - name: Checkout the commit being released
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          pattern: sha256-*
-          merge-multiple: true
-          path: sums
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Assemble SHA256SUMS.txt
+      - name: Download the packaged files
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+
+      - name: Check every file is present and assemble SHA256SUMS.txt
+        shell: bash
         run: |
-          cat sums/sha256-*.txt | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          set -euo pipefail
+          cd release
+
+          binaries=(
+            "Glyph-Setup-$VER.exe"
+            "Glyph-$TAG-windows-x64.exe"
+            "Glyph-$TAG-windows-x64-cli.exe"
+            "Glyph-$TAG-windows-x64.zip"
+            "Glyph-$TAG-macos-universal.dmg"
+            "Glyph-$TAG-macos-universal.zip"
+            "Glyph-$TAG-macos-universal-cli.tar.gz"
+            "Glyph-$TAG-linux-x64.tar.gz"
+            "Glyph-$TAG-linux-x64-cli.tar.gz"
+            "Glyph-$TAG-linux-x64.AppImage"
+          )
+          manifests=(latest.yml latest-mac.yml latest-linux.yml)
+          for f in "${binaries[@]}" "${manifests[@]}" sha256-windows.txt sha256-macos.txt sha256-linux.txt; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Missing or empty release file: $f"
+              exit 1
+            fi
+          done
+
+          cat sha256-windows.txt sha256-macos.txt sha256-linux.txt | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          rm sha256-windows.txt sha256-macos.txt sha256-linux.txt
+
+          # Each build job hashed its own files, so this proves they arrived intact.
+          sha256sum --check --strict SHA256SUMS.txt
+
+          # Every binary is listed exactly once, and nothing else is.
+          for f in "${binaries[@]}"; do
+            n="$(awk -v want="$f" '$2 == want { n++ } END { print n + 0 }' SHA256SUMS.txt)"
+            if [ "$n" -ne 1 ]; then
+              echo "::error::SHA256SUMS.txt lists $f $n times, expected once"
+              exit 1
+            fi
+          done
+          if [ "$(wc -l < SHA256SUMS.txt)" -ne "${#binaries[@]}" ]; then
+            echo "::error::SHA256SUMS.txt has unexpected entries"
+            cat SHA256SUMS.txt
+            exit 1
+          fi
+
+          # Nothing unexpected is about to be published.
+          expected_count=$(( ${#binaries[@]} + ${#manifests[@]} + 1 ))
+          if [ "$(find . -type f | wc -l)" -ne "$expected_count" ]; then
+            echo "::error::Unexpected files in the release set:"
+            find . -type f | sort
+            exit 1
+          fi
           cat SHA256SUMS.txt
 
-      - name: Publish SHA256SUMS.txt to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          body_path: RELEASE_NOTES.md
-          generate_release_notes: true
-          files: |
-            SHA256SUMS.txt
+      # DISABLED: detached signature of SHA256SUMS.txt.
+      # Today the checksum file proves a download is intact, not who made it:
+      # anyone able to change the release can change both. A signature made
+      # with a key that is NOT stored in the release fixes that, but only once
+      # the app's updater and scripts/install.sh carry the public key and
+      # refuse a missing or bad signature; neither does yet. The private key is
+      # the owner's to create and guard (`minisign -G`). Secrets expected:
+      #   MINISIGN_SECRET_KEY       contents of the minisign secret key file
+      #   MINISIGN_PASSWORD         its password
+      # When enabling, add SHA256SUMS.txt.minisig to the file-count check above.
+      #
+      # - name: Sign SHA256SUMS.txt
+      #   shell: bash
+      #   env:
+      #     MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+      #     MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+      #   run: |
+      #     set -euo pipefail
+      #     sudo apt-get update && sudo apt-get install -y minisign
+      #     printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+      #     printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$RUNNER_TEMP/minisign.key" \
+      #       -m release/SHA256SUMS.txt -x release/SHA256SUMS.txt.minisig -t "Glyph $TAG"
+      #     rm -f "$RUNNER_TEMP/minisign.key"
+
+      - name: Upload to a draft release, tag, then publish
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # id and draft flag of every release that carries this tag name
+          releases_for_tag() {
+            gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | [.id, .draft, .tag_name] | @tsv' \
+              | awk -F '\t' -v tag="$TAG" '$3 == tag { print $1, $2 }'
+          }
+
+          # Whether the tag exists is checked now, not taken from prepare: when
+          # this job is re-run after it failed between creating the tag and
+          # publishing, prepare's old answer ("no tag") is stale. An existing
+          # tag must point at the commit being released; it is never moved.
+          TAG_EXISTS=false
+          if tag_ref="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha' 2>"$RUNNER_TEMP/tag-lookup.err")"; then
+            read -r tag_type tag_sha <<< "$tag_ref"
+            if [ "$tag_type" = "tag" ]; then
+              # annotated tag: follow it to the commit
+              tag_sha="$(gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq '.object.sha')"
+            fi
+            if [ "$tag_sha" != "$SHA" ]; then
+              echo "::error::Tag $TAG points at $tag_sha, but this run releases $SHA. A tag is never moved."
+              exit 1
+            fi
+            TAG_EXISTS=true
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/tag-lookup.err"; then
+            cat "$RUNNER_TEMP/tag-lookup.err" >&2
+            echo "::error::Could not tell whether tag $TAG exists. Not continuing."
+            exit 1
+          fi
+          echo "Tag $TAG already exists: $TAG_EXISTS"
+
+          # With the write token drafts are visible too. A published release is
+          # never touched; a draft can only be the remains of a failed run and
+          # was never public, so it is replaced.
+          existing="$(releases_for_tag)"
+          while read -r id draft; do
+            [ -n "$id" ] || continue
+            if [ "$draft" != "true" ]; then
+              echo "::error::Release $TAG is already published. Its files are never replaced."
+              exit 1
+            fi
+            echo "Removing leftover draft release $id for $TAG"
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done <<< "$existing"
+
+          # Release body: this version's section of RELEASE_NOTES.md only.
+          python3 scripts/gen_update_metadata.py \
+            --version "$VER" --notes RELEASE_NOTES.md --release-body-out "$RUNNER_TEMP/release-body.md"
+
+          create_flags=(--draft --title "$TAG" --notes-file "$RUNNER_TEMP/release-body.md" --generate-notes)
+          if [ "$TAG_EXISTS" = "true" ]; then
+            create_flags+=(--verify-tag)
+          else
+            create_flags+=(--target "$SHA")
+          fi
+          gh release create "$TAG" "${create_flags[@]}" release/*
+
+          RELEASE_ID="$(releases_for_tag | awk '$2 == "true" { print $1 }')"
+          if ! [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Expected exactly one draft release for $TAG, found: '$RELEASE_ID'"
+            exit 1
+          fi
+
+          # The draft must hold exactly the files that were checked above.
+          gh api --paginate "repos/$GH_REPO/releases/$RELEASE_ID/assets?per_page=100" --jq '.[] | select(.state == "uploaded") | .name' \
+            | LC_ALL=C sort > "$RUNNER_TEMP/uploaded.txt"
+          (cd release && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$RUNNER_TEMP/local.txt"
+          if ! diff -u "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/uploaded.txt"; then
+            echo "::error::The draft release does not hold exactly the expected files. It stays a draft."
+            exit 1
+          fi
+
+          # Only now does the tag come into existence. Creating a ref fails if
+          # it already exists, so a tag is never moved.
+          if [ "$TAG_EXISTS" != "true" ]; then
+            gh api -X POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" --silent
+          fi
+
+          # "Latest" is what installed copies are offered. Pre-releases and
+          # rebuilt older versions must not take it.
+          make_latest=false
+          prerelease=true
+          if [[ "$VER" != *-* ]]; then
+            prerelease=false
+            newest="$( { git tag -l 'v[0-9]*'; printf '%s\n' "$TAG"; } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+            if [ "$newest" = "$TAG" ]; then
+              make_latest=true
+            fi
+          fi
+
+          gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
+            -F draft=false -F "prerelease=$prerelease" -f "make_latest=$make_latest" \
+            --jq '"Published " + .html_url'

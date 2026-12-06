@@ -71,9 +71,41 @@ pub fn compute_line_highlights(line: &str, rules: &[CompiledHighlightRule]) -> V
     colors
 }
 
+/// Re-indexes per-character colours (from [`compute_line_highlights`]) by grid column.
+/// `columns[i]` is the grid column of the `i`-th character of the line; double-width
+/// characters make the two differ.
+pub fn highlights_by_column(
+    char_colors: &[Option<Color>],
+    columns: &[usize],
+    total_columns: usize,
+) -> Vec<Option<Color>> {
+    let mut by_column = vec![None; total_columns];
+    for (color, &col) in char_colors.iter().zip(columns) {
+        if let Some(slot) = by_column.get_mut(col) {
+            *slot = *color;
+        }
+    }
+    by_column
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_columns_stay_aligned_after_wide_characters() {
+        let rules = compile_highlight_rules([(r"ERROR", "#f87171", true)]);
+        // "日本 ERROR": the two wide characters occupy columns 0-3.
+        let line = "日本 ERROR";
+        let columns = [0, 2, 4, 5, 6, 7, 8, 9];
+        let by_char = compute_line_highlights(line, &rules);
+        let by_col = highlights_by_column(&by_char, &columns, 12);
+        let red = parse_hex_color("#f87171");
+        assert_eq!(by_col.len(), 12);
+        assert!(by_col[..5].iter().all(Option::is_none));
+        assert!(by_col[5..10].iter().all(|c| *c == red));
+        assert!(by_col[10..].iter().all(Option::is_none));
+    }
 
     #[test]
     fn regex_highlights_compute_per_char_colors() {

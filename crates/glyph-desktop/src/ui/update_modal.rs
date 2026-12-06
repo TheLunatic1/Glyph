@@ -96,12 +96,13 @@ fn render_markdown_lite<'a>(notes: &str) -> Element<'a, UpdateMsg> {
             continue;
         }
         if trimmed == "---" || trimmed == "***" {
-            lines_col = lines_col.push(
-                container(space().width(Length::Fill).height(1)).style(|_| container::Style {
-                    background: Some(Background::Color(DARK_700)),
-                    ..Default::default()
-                }),
-            );
+            lines_col =
+                lines_col.push(container(space().width(Length::Fill).height(1)).style(|_| {
+                    container::Style {
+                        background: Some(Background::Color(DARK_700)),
+                        ..Default::default()
+                    }
+                }));
             continue;
         }
         if let Some(h) = trimmed.strip_prefix("### ") {
@@ -439,7 +440,9 @@ pub fn view_modal<'a>(state: &'a AppUpdateState) -> Element<'a, UpdateMsg> {
                 .size(17)
                 .font(FONT_UI_BOLD)
                 .color(TEXT_PRIMARY),
-            text("Signed & Verified GitHub Release Channel")
+            // Releases are not signed. The download is compared with the SHA-256 published in
+            // the same release, which detects corruption but does not prove who published it.
+            text("GitHub Releases · SHA-256 integrity check (releases are not signed)")
                 .size(11)
                 .color(TEXT_SECONDARY),
         ]
@@ -557,7 +560,10 @@ pub fn view_modal<'a>(state: &'a AppUpdateState) -> Element<'a, UpdateMsg> {
 
 fn view_available_body<'a>(state: &'a AppUpdateState) -> Element<'a, UpdateMsg> {
     let Some(rel) = state.info.as_ref() else {
-        return text("No release metadata loaded.").size(12).color(TEXT_MUTED).into();
+        return text("No release metadata loaded.")
+            .size(12)
+            .color(TEXT_MUTED)
+            .into();
     };
 
     let selected = select_desktop_update_asset(rel);
@@ -676,7 +682,9 @@ fn view_downloading_body<'a>(state: &'a AppUpdateState) -> Element<'a, UpdateMsg
         .filter(|p| p.bytes_per_sec > 0.0)
         .map(|p| format_speed(p.bytes_per_sec))
         .unwrap_or_else(|| "starting...".to_string());
-    let transferred = prog.map(|p| format_bytes(p.downloaded_bytes)).unwrap_or_else(|| "0 B".into());
+    let transferred = prog
+        .map(|p| format_bytes(p.downloaded_bytes))
+        .unwrap_or_else(|| "0 B".into());
     let total = prog
         .filter(|p| p.total_bytes > 0)
         .map(|p| format_bytes(p.total_bytes))
@@ -831,9 +839,10 @@ fn view_downloaded_body<'a>(state: &'a AppUpdateState) -> Element<'a, UpdateMsg>
             row![
                 icons::shield_check(14.0, if verified { GREEN_400 } else { TEXT_SECONDARY }),
                 text(if verified {
-                    format!("SHA-256 Verified · {asset}")
+                    format!("SHA-256 matches release checksum · {asset}")
                 } else {
-                    format!("Downloaded · {asset}")
+                    // Not reachable through the updater, which refuses such downloads.
+                    format!("Not verified · {asset}")
                 })
                 .size(11)
                 .font(FONT_MONO)
