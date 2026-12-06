@@ -49,7 +49,7 @@ ssh-key = { version = "0.7.0-rc.12", features = ["crypto", "encryption", "getran
 
 # SSH / SFTP / Local PTY / Serial (ring crypto provider — zero aws-lc-sys / cmake / nasm / libudev)
 russh = { version = "0.65", default-features = false, features = ["flate2", "ring", "rsa"] }
-russh-sftp = "3.0"
+russh-sftp = "4.0"
 portable-pty = "0.9"
 serialport = { version = "4.10", default-features = false }
 
