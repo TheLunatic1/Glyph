@@ -81,6 +81,6 @@ tokio-util = "0.7"
 # CLI & Terminal TUI (`glyph-cli` — distinct binary name from `Glyph.exe` / `Glyph`)
 clap = { version = "4.5", features = ["derive"] }
 crossterm = "0.28"
-ratatui = "0.29"
+ratatui = "0.30"
 rpassword = "7"
 tar = "0.4"
