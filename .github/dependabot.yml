@@ -2,6 +2,10 @@
 #   - Cargo crates (Cargo.toml / Cargo.lock)
 #   - GitHub Actions, which the workflows pin to full commit SHAs
 #
+# Kept quiet on purpose: at most one combined pull request per ecosystem per
+# month, and no major-version bumps (those need code changes and are done by
+# hand). Security updates for vulnerable crates are not affected by this.
+#
 # The build tools pinned by hand in release.yml (libzt commit, appimagetool,
 # AppImage runtime) are not covered and have to be bumped manually.
 version: 2
@@ -9,19 +13,21 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    open-pull-requests-limit: 1
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
-      # One pull request for all compatible (minor and patch) updates.
-      cargo-minor-and-patch:
-        update-types:
-          - minor
-          - patch
+      cargo:
+        patterns:
+          - "*"
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 1
     groups:
       github-actions:
         patterns:
