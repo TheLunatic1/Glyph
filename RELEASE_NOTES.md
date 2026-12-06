@@ -1,6 +1,6 @@
-## Unreleased
+## v3.0.4 — Vault Safety, Agent Access Controls & Reliability Fixes
 
-> **Before you update:** update `glyph-desktop`, `glyph-cli` and `glyph-mcp` together, and every computer that uses Sync. This version writes a new sync snapshot format and, on computers without a keychain, a new key-file format that Glyph 3.0.3 cannot read (see *Changes in behaviour*).
+> **Before you update:** update `glyph-desktop`, `glyph-cli` and `glyph-mcp` together, and **update every computer that uses Sync before syncing again**. This version writes a new sync snapshot format and, on computers without a keychain, a new key-file format that Glyph 3.0.3 cannot read: a 3.0.3 device will report a wrong sync password until it is updated (see *Changes in behaviour*). `.glyph` server exports are unchanged and still open in older versions and in Glyph Mobile.
 
 ### Security
 - **AI agents (MCP) now have an access level.** **Settings → AI Agents (MCP) → Agent access** is `Off`, `Read-only` or `Full` (stored in `~/.glyph/agent_access.json`). New installations start at `Read-only`; installations that already had an MCP client set up for Glyph start at `Full`. Read-only agents can list and read, but cannot run commands, change files, start tunnels or act on containers.
@@ -81,6 +81,7 @@
 - `.glyph` exports still contain server entries only and are not a full backup.
 - Releases are not code-signed and the checksum file is not signed.
 - Terminal output from quick terminals (local shell, serial, Telnet) and VNC still has no backpressure.
+- After **Continue with a new key** (vault key lost), passwords and keys saved under the old key stay unreadable in the vault; Sync and `.glyph` export stop with an error until those entries are re-entered or deleted.
 
 ---
 

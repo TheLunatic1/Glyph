@@ -6,7 +6,7 @@
 
 **SSH client, server telemetry dashboard, dual-pane SFTP manager, Docker/Podman console, VNC-over-SSH viewer, and 36-tool MCP host for AI agents — a desktop application written in Rust.**
 
-*Made by [TheLunatic1 (Salman Toha)](https://github.com/TheLunatic1)* · **v3.0.3** · Apache-2.0
+*Made by [TheLunatic1 (Salman Toha)](https://github.com/TheLunatic1)* · **v3.0.4** · Apache-2.0
 
 <p>
   <a href="https://github.com/TheLunatic1/Glyph/releases"><img src="https://img.shields.io/github/v/release/TheLunatic1/Glyph?style=flat-square&color=6366f1" alt="Latest Release" /></a>
