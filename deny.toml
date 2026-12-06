@@ -28,13 +28,22 @@ targets = [
 unmaintained = "workspace"
 yanked = "warn"
 ignore = [
-    # rsa: "Marvin Attack", a timing side channel in RSA private-key operations.
-    # rsa is required by russh (feature "rsa") for RSA host keys and RSA user
-    # keys. No release of the rsa crate was listed as fixed when this file was
-    # written. Exposure: an attacker who can time many RSA signatures made with
-    # a user's key. Ed25519 and ECDSA keys are not affected.
-    # Remove this entry as soon as cargo-deny reports it as unused.
-    { id = "RUSTSEC-2023-0071", reason = "no fixed rsa release; needed by russh for RSA keys" },
+    # Each entry: a crate that no compatible upgrade can fix today. Remove an
+    # entry as soon as cargo-deny reports it as unused ("advisory-not-detected").
+    #
+    # chrono is used directly for timestamps (and by russh-sftp). The advisory
+    # says it is unmaintained; it reports no vulnerability, and no drop-in
+    # replacement exists for every dependant yet.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no vulnerability, used by russh-sftp too" },
+    # glib 0.18 comes from the GTK3 stack that tray-icon/muda use on Linux;
+    # the fix is in glib 0.20, which that stack cannot use. Glyph does not use
+    # glib::VariantStrIter.
+    { id = "RUSTSEC-2024-0429", reason = "glib 0.18 pinned by the Linux GTK3 tray stack; API not used" },
+    # lru 0.12 (ratatui 0.29) and 0.16 (iced's cryoglyph) are pinned by those
+    # crates. Both issues need IterMut or a panicking Hash/Eq impl inside
+    # LruCache::pop; the keys used there are plain integers and strings.
+    { id = "RUSTSEC-2026-0002", reason = "lru pinned by ratatui; IterMut not used by Glyph" },
+    { id = "RUSTSEC-2026-0253", reason = "lru pinned by ratatui and iced; keys cannot panic in Hash/Eq" },
 ]
 
 [licenses]
