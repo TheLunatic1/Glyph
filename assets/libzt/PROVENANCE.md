@@ -4,7 +4,7 @@ Glyph's optional built-in ZeroTier support loads ZeroTier's `libzt` shared libra
 
 ## Windows x64: `win-x64/libzt.dll` (committed, prebuilt)
 
-This binary is committed to the repository and embedded into the Windows builds by `crates/glyph-core/build.rs`. **It was not built by this project's CI, and its exact upstream version and source commit are not recorded.** What can be established from the file itself:
+This binary is committed to the repository and embedded into the Windows builds by `crates/glyph-core/build.rs`. The maintainer obtained it from ZeroTier's own `libzt` project and did not modify it. **It was not built by this project's CI, and its exact upstream version and source commit are not recorded.** What can be established from the file itself:
 
 | Property | Value |
 |---|---|
