@@ -330,12 +330,17 @@ impl OutputGate {
 
     /// The consumer has finished with `bytes` bytes of output it received.
     pub fn ack(&self, bytes: usize) {
-        let _ = self
-            .inner
-            .pending
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| {
-                Some(p.saturating_sub(bytes))
-            });
+        // A compare-exchange loop rather than `fetch_update`, which is
+        // deprecated (renamed `try_update`) in newer toolchains.
+        let pending = &self.inner.pending;
+        let mut current = pending.load(Ordering::SeqCst);
+        loop {
+            let next = current.saturating_sub(bytes);
+            match pending.compare_exchange_weak(current, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
         self.inner.resumed.notify_waiters();
     }
 
