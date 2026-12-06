@@ -1,16 +1,15 @@
 use crate::theme::{
-    brand_button, danger_ghost_button, dark_card, dark_input, dark_pick_list, dark_scrollable,
-    glass_panel, pill_badge, rgba, secondary_button, BLUE_400, BRAND_300, BRAND_400, BRAND_500,
-    DARK_700, DARK_800, DARK_900, FONT_MONO, FONT_MONO_BOLD, FONT_UI_BOLD, FONT_UI_SEMIBOLD,
-    GREEN_400, GREEN_500, RED_400, TEXT_LIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    YELLOW_400,
+    brand_button, danger_ghost_button, dark_card, dark_input, dark_scrollable, glass_panel,
+    pill_badge, rgba, secondary_button, BLUE_400, BRAND_300, BRAND_400, BRAND_500, DARK_700,
+    DARK_800, DARK_900, FONT_MONO, FONT_MONO_BOLD, FONT_UI_BOLD, FONT_UI_SEMIBOLD, GREEN_400,
+    GREEN_500, RED_400, TEXT_LIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400,
 };
+use crate::ui::confirm::{confirm_row, PendingDelete};
+use crate::ui::hint::tip;
 use crate::ui::icons;
 use glyph_core::models::SavedTunnelRule;
 use glyph_core::tunnels::{TunnelDirection, TunnelInfo};
-use iced::widget::{
-    button, checkbox, column, container, pick_list, row, scrollable, space, text, text_input,
-};
+use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, text_input};
 use iced::{alignment, Background, Border, Color, Element, Length};
 use std::collections::HashMap;
 
@@ -25,9 +24,10 @@ pub enum UiTunnelDirection {
 pub struct TunnelsPageState {
     pub direction: UiTunnelDirection,
     pub bind_port: String,
+    /// Remote (-R) forwards only: the address the server listens on.
+    pub bind_address: String,
     pub target_host: String,
     pub target_port: String,
-    pub protocol: String,
     pub save_as_profile: bool,
     pub profile_name: String,
     pub profile_auto_start: bool,
@@ -35,6 +35,34 @@ pub struct TunnelsPageState {
     pub schemes: HashMap<String, bool>, // true = https, false = http
     pub busy: bool,
     pub error: Option<String>,
+    /// The saved profile whose bin was clicked and waits for "Delete".
+    pub confirm_delete: PendingDelete,
+}
+
+/// SSH port forwarding carries TCP only. Rules saved by older builds may say
+/// "UDP" (a selector that never did anything); they were, and are, TCP.
+pub const TUNNEL_PROTOCOL: &str = "TCP";
+
+/// One-line description of a saved rule, in `ssh` option order.
+pub fn saved_rule_description(rule: &SavedTunnelRule) -> String {
+    match rule.direction {
+        TunnelDirection::Local => format!(
+            "-L 127.0.0.1:{} -> {}:{} ({TUNNEL_PROTOCOL})",
+            rule.local_port, rule.remote_host, rule.remote_port
+        ),
+        TunnelDirection::Remote => {
+            let bind = if rule.bind_address.trim().is_empty() {
+                "127.0.0.1"
+            } else {
+                rule.bind_address.trim()
+            };
+            format!(
+                "-R {bind}:{} -> {}:{} ({TUNNEL_PROTOCOL})",
+                rule.remote_port, rule.remote_host, rule.local_port
+            )
+        }
+        TunnelDirection::Dynamic => format!("-D SOCKS5 127.0.0.1:{}", rule.local_port),
+    }
 }
 
 impl Default for TunnelsPageState {
@@ -42,9 +70,9 @@ impl Default for TunnelsPageState {
         Self {
             direction: UiTunnelDirection::Local,
             bind_port: String::new(),
+            bind_address: "127.0.0.1".to_string(),
             target_host: "127.0.0.1".to_string(),
             target_port: String::new(),
-            protocol: "TCP".to_string(),
             save_as_profile: false,
             profile_name: String::new(),
             profile_auto_start: false,
@@ -52,6 +80,7 @@ impl Default for TunnelsPageState {
             schemes: HashMap::new(),
             busy: false,
             error: None,
+            confirm_delete: PendingDelete::default(),
         }
     }
 }
@@ -60,15 +89,19 @@ impl Default for TunnelsPageState {
 pub enum TunnelsPageMsg {
     SelectDirection(UiTunnelDirection),
     BindPortChanged(String),
+    BindAddressChanged(String),
     TargetHostChanged(String),
     TargetPortChanged(String),
-    ProtocolSelected(String),
     ToggleSaveProfile(bool),
     ProfileNameChanged(String),
     ToggleProfileAutoStart(bool),
     BindSubmit,
     StartSavedProfile(String),
     ToggleSavedAutoStart(String),
+    /// First click on the bin: show the question.
+    AskDeleteSavedProfile(String),
+    CancelDelete,
+    /// "Delete" in the question.
     DeleteSavedProfile(String),
     ToggleScheme(String),
     OpenUrl(String),
@@ -172,10 +205,14 @@ pub fn view<'a>(
         let bind_btn = button(
             row![
                 icons::plug(14.0, Color::WHITE),
-                text(if st.busy { "Binding..." } else { "Bind SOCKS5 (-D)" })
-                    .size(12)
-                    .font(FONT_MONO_BOLD)
-                    .color(Color::WHITE),
+                text(if st.busy {
+                    "Binding..."
+                } else {
+                    "Bind SOCKS5 (-D)"
+                })
+                .size(12)
+                .font(FONT_MONO_BOLD)
+                .color(Color::WHITE),
             ]
             .spacing(6)
             .align_y(alignment::Vertical::Center),
@@ -202,7 +239,6 @@ pub fn view<'a>(
         } else {
             "Local Port (e.g. 3000)"
         };
-        let protocols = vec!["TCP".to_string(), "UDP".to_string()];
 
         let bind_btn = button(
             row![
@@ -219,7 +255,7 @@ pub fn view<'a>(
         .style(brand_button)
         .on_press_maybe((!st.busy).then_some(TunnelsPageMsg::BindSubmit));
 
-        row![
+        let ports_row = row![
             text_input(bind_placeholder, &st.bind_port)
                 .on_input(TunnelsPageMsg::BindPortChanged)
                 .padding([9, 10])
@@ -244,20 +280,49 @@ pub fn view<'a>(
                 .font(FONT_MONO)
                 .width(Length::FillPortion(2))
                 .style(dark_input),
-            pick_list(
-                protocols,
-                Some(st.protocol.clone()),
-                TunnelsPageMsg::ProtocolSelected
-            )
-            .padding([8, 12])
-            .text_size(12)
-            .width(Length::Fixed(86.0))
-            .style(dark_pick_list),
+            // SSH forwards TCP only, so there is nothing to choose.
+            text(TUNNEL_PROTOCOL)
+                .size(11)
+                .font(FONT_MONO_BOLD)
+                .color(TEXT_MUTED),
             bind_btn,
         ]
         .spacing(8)
-        .align_y(alignment::Vertical::Center)
-        .into()
+        .align_y(alignment::Vertical::Center);
+
+        if is_local {
+            ports_row.into()
+        } else {
+            // Where the server listens. Loopback unless the user asks for more, as in OpenSSH.
+            let exposed = !matches!(
+                st.bind_address.trim(),
+                "" | "127.0.0.1" | "::1" | "localhost"
+            );
+            column![
+                row![
+                    text("Server listens on").size(12).color(TEXT_SECONDARY),
+                    text_input("127.0.0.1 (this server only)", &st.bind_address)
+                        .on_input(TunnelsPageMsg::BindAddressChanged)
+                        .padding([7, 10])
+                        .size(12)
+                        .font(FONT_MONO)
+                        .width(Length::Fixed(240.0))
+                        .style(dark_input),
+                    text(if exposed {
+                        "Other machines can reach this port if the server allows it (GatewayPorts)."
+                    } else {
+                        "Only the server itself can reach this port. Use 0.0.0.0 to expose it."
+                    })
+                    .size(11)
+                    .color(if exposed { YELLOW_400 } else { TEXT_MUTED }),
+                ]
+                .spacing(8)
+                .align_y(alignment::Vertical::Center),
+                ports_row,
+            ]
+            .spacing(8)
+            .into()
+        }
     };
 
     let mut save_row = row![
@@ -356,15 +421,10 @@ pub fn view<'a>(
                 TunnelDirection::Local => {
                     let url = format!("{scheme}://127.0.0.1:{}", tun.local_port);
                     row![
-                        button(
-                            text(scheme)
-                                .size(10)
-                                .font(FONT_MONO_BOLD)
-                                .color(BRAND_300),
-                        )
-                        .padding([3, 7])
-                        .style(secondary_button)
-                        .on_press(TunnelsPageMsg::ToggleScheme(tid.clone())),
+                        button(text(scheme).size(10).font(FONT_MONO_BOLD).color(BRAND_300),)
+                            .padding([3, 7])
+                            .style(secondary_button)
+                            .on_press(TunnelsPageMsg::ToggleScheme(tid.clone())),
                         button(
                             row![
                                 text(format!("localhost:{}", tun.local_port))
@@ -452,12 +512,13 @@ pub fn view<'a>(
                         )),
                     )
                     .width(Length::Fixed(90.0)),
-                    container(
+                    container(tip(
                         button(icons::trash(14.0, RED_400))
                             .padding([6, 10])
                             .style(danger_ghost_button)
                             .on_press(TunnelsPageMsg::StopTunnel(tid)),
-                    )
+                        "Stop this tunnel",
+                    ))
                     .width(Length::Fixed(64.0)),
                 ]
                 .align_y(alignment::Vertical::Center),
@@ -528,18 +589,24 @@ pub fn view<'a>(
         );
     } else {
         for rule in saved_tunnels {
-            let desc = match rule.direction {
-                TunnelDirection::Local => format!(
-                    "-L {}:{} -> {}:{} ({})",
-                    rule.local_port, rule.protocol, rule.remote_host, rule.remote_port, rule.protocol
-                ),
-                TunnelDirection::Remote => format!(
-                    "-R {} -> {}:{} ({})",
-                    rule.remote_port, rule.remote_host, rule.local_port, rule.protocol
-                ),
-                TunnelDirection::Dynamic => format!("-D SOCKS5 127.0.0.1:{}", rule.local_port),
-            };
+            let desc = saved_rule_description(rule);
             let rid = rule.id.clone();
+            let delete_el: Element<'a, TunnelsPageMsg> = if st.confirm_delete.is_asking(&rule.id) {
+                confirm_row(
+                    "Delete this profile?",
+                    "Delete",
+                    TunnelsPageMsg::DeleteSavedProfile(rid.clone()),
+                    TunnelsPageMsg::CancelDelete,
+                )
+            } else {
+                tip(
+                    button(icons::trash(13.0, RED_400))
+                        .padding([5, 8])
+                        .style(danger_ghost_button)
+                        .on_press(TunnelsPageMsg::AskDeleteSavedProfile(rid.clone())),
+                    "Delete saved profile",
+                )
+            };
             saved_col = saved_col.push(
                 container(
                     row![
@@ -579,10 +646,7 @@ pub fn view<'a>(
                         .padding([5, 10])
                         .style(brand_button)
                         .on_press(TunnelsPageMsg::StartSavedProfile(rid.clone())),
-                        button(icons::trash(13.0, RED_400))
-                            .padding([5, 8])
-                            .style(danger_ghost_button)
-                            .on_press(TunnelsPageMsg::DeleteSavedProfile(rid)),
+                        delete_el,
                     ]
                     .spacing(8)
                     .align_y(alignment::Vertical::Center),
@@ -621,4 +685,54 @@ pub fn view<'a>(
 
     body = body.push(saved_card);
     body.width(Length::Fill).height(Length::Fill).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(direction: TunnelDirection, protocol: &str, bind: &str) -> SavedTunnelRule {
+        SavedTunnelRule {
+            id: "r1".into(),
+            name: "web".into(),
+            direction,
+            local_port: 8080,
+            remote_host: "db.internal".into(),
+            remote_port: 5432,
+            protocol: protocol.into(),
+            auto_start: false,
+            bind_address: bind.into(),
+        }
+    }
+
+    #[test]
+    fn local_rule_shows_ports_not_the_protocol_in_the_port_slot() {
+        // The old text was "-L 8080:TCP -> db.internal:5432 (TCP)".
+        assert_eq!(
+            saved_rule_description(&rule(TunnelDirection::Local, "TCP", "")),
+            "-L 127.0.0.1:8080 -> db.internal:5432 (TCP)"
+        );
+    }
+
+    #[test]
+    fn a_rule_saved_as_udp_is_described_as_the_tcp_tunnel_it_is() {
+        let d = saved_rule_description(&rule(TunnelDirection::Local, "UDP", ""));
+        assert!(d.ends_with("(TCP)") && !d.contains("UDP"));
+    }
+
+    #[test]
+    fn remote_rule_shows_where_the_server_listens() {
+        assert_eq!(
+            saved_rule_description(&rule(TunnelDirection::Remote, "TCP", "")),
+            "-R 127.0.0.1:5432 -> db.internal:8080 (TCP)"
+        );
+        assert_eq!(
+            saved_rule_description(&rule(TunnelDirection::Remote, "TCP", "0.0.0.0")),
+            "-R 0.0.0.0:5432 -> db.internal:8080 (TCP)"
+        );
+        assert_eq!(
+            saved_rule_description(&rule(TunnelDirection::Dynamic, "TCP", "")),
+            "-D SOCKS5 127.0.0.1:8080"
+        );
+    }
 }

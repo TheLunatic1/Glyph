@@ -39,7 +39,9 @@ impl TelnetHandle {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
-        let _ = self.cmd_tx.send(TelnetCmd::Resize(cols.max(10), rows.max(4)));
+        let _ = self
+            .cmd_tx
+            .send(TelnetCmd::Resize(cols.max(10), rows.max(4)));
     }
 
     pub fn close(&self) {
@@ -61,13 +63,11 @@ impl TelnetSession {
             return Err(anyhow!("Telnet host and non-zero port are required"));
         }
 
-        let stream = tokio::time::timeout(
-            Duration::from_secs(10),
-            TcpStream::connect((trimmed, port)),
-        )
-        .await
-        .map_err(|_| anyhow!("Telnet connection timed out to {trimmed}:{port}"))?
-        .with_context(|| format!("Failed to connect via Telnet to {trimmed}:{port}"))?;
+        let stream =
+            tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((trimmed, port)))
+                .await
+                .map_err(|_| anyhow!("Telnet connection timed out to {trimmed}:{port}"))?
+                .with_context(|| format!("Failed to connect via Telnet to {trimmed}:{port}"))?;
 
         let (mut rd, mut wr) = stream.into_split();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
@@ -244,11 +244,7 @@ impl IacParser {
 
 fn build_naws(cols: u16, rows: u16) -> Vec<u8> {
     let mut out = vec![IAC, SB, OPT_NAWS];
-    for byte in cols
-        .to_be_bytes()
-        .into_iter()
-        .chain(rows.to_be_bytes())
-    {
+    for byte in cols.to_be_bytes().into_iter().chain(rows.to_be_bytes()) {
         if byte == IAC {
             out.push(IAC);
         }
@@ -290,7 +286,9 @@ mod tests {
             let mut got = Vec::new();
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
             while tokio::time::Instant::now() < deadline && !got.windows(4).any(|w| w == b"ping") {
-                if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(300), sock.read(&mut in_buf)).await {
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_millis(300), sock.read(&mut in_buf)).await
+                {
                     if n == 0 {
                         break;
                     }

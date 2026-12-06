@@ -36,3 +36,7 @@ serialport.workspace = true
 tokio-util.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
+
+[build-dependencies]
+# Used by build.rs to check the ZeroTier library being embedded against its recorded SHA-256.
+sha2.workspace = true

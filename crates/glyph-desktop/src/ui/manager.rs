@@ -2,9 +2,9 @@ use crate::theme::{
     brand_button, danger_ghost_button, dark_900_bg, dark_card, dark_input, dark_pick_list,
     dark_scrollable, ghost_icon_button, glass_panel, grid_card, logo_handle_for,
     mobile_pill_button, pill_badge, rgba, secondary_button, truncate_ellipsis, APP_VERSION,
-    BRAND_300, BRAND_400, BRAND_500, DARK_600, DARK_700, DARK_800, DARK_900, FONT_MONO_MEDIUM,
-    FONT_UI_BOLD, FONT_UI_SEMIBOLD, GREEN_400, GREEN_500, RED_400, RED_500, RED_600, TEXT_DIM,
-    TEXT_LIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400, YELLOW_500,
+    BRAND_300, BRAND_400, BRAND_500, DARK_700, DARK_800, DARK_900, FONT_MONO_MEDIUM, FONT_UI_BOLD,
+    FONT_UI_SEMIBOLD, GREEN_400, GREEN_500, RED_400, RED_500, RED_600, TEXT_DIM, TEXT_LIGHT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400, YELLOW_500,
 };
 use crate::ui::icons;
 use crate::ui::os_logo::{os_display_name, os_logo};
@@ -103,8 +103,13 @@ impl Default for ServerFormState {
             editing_id: None,
             name: String::new(),
             host: String::new(),
-            port: "22".to_string(),
-            username: "root".to_string(),
+            // Both start empty: an empty box takes the value from the chosen
+            // identity or group (shown as the placeholder), and a pre-filled
+            // "root" or "22" would override it without the user choosing to.
+            // An empty Port box is saved as the group's port or 22 (see
+            // `parse_port_field`), so a stored port is never 0.
+            port: String::new(),
+            username: String::new(),
             password: String::new(),
             show_password: false,
             auth_method: AuthMethod::Password,
@@ -148,7 +153,12 @@ impl ServerFormState {
             editing_id: Some(s.id.clone()),
             name: s.name.clone(),
             host: s.host.clone(),
-            port: s.port.to_string(),
+            // 0 is "take the group's port"; it is shown as an empty box.
+            port: if s.port == crate::ui::inherit::INHERIT_PORT {
+                String::new()
+            } else {
+                s.port.to_string()
+            },
             username: s.username.clone(),
             password: String::new(),
             show_password: false,
@@ -174,23 +184,34 @@ impl ServerFormState {
         }
     }
 
-    pub fn to_input(&self) -> Result<ServerConfigInput, String> {
+    /// Empties the password and passphrase typed into the form. Run when the
+    /// app locks; the rest of the form is kept so the work is not lost.
+    pub fn scrub_secrets(&mut self) {
+        self.password = String::new();
+        self.passphrase = String::new();
+        self.show_password = false;
+        self.show_passphrase = false;
+    }
+
+    /// `groups` is the vault's group list; an empty Port box saves the port
+    /// the chosen group gives (or 22), never the "inherit" value 0.
+    pub fn to_input(&self, groups: &[HostGroup]) -> Result<ServerConfigInput, String> {
         let host = self.host.trim().to_string();
         if host.is_empty() {
             return Err("Host / IP address is required.".to_string());
         }
-        let port: u16 = self
-            .port
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|&p| p > 0)
-            .ok_or_else(|| "Port must be a number between 1 and 65535.".to_string())?;
+        if host.chars().any(char::is_whitespace) {
+            return Err("Host / IP address cannot contain spaces.".to_string());
+        }
+        let port = parse_port_field(
+            &self.port,
+            crate::ui::inherit::inherited_port(self.group_id.as_deref(), groups),
+        )?;
+        // Empty is allowed: the identity or group supplies the name, and
+        // without either the vault stores "root", as the placeholder says.
         let username = self.username.trim().to_string();
-        if username.is_empty() && self.identity_id.is_none() && self.group_id.is_none() {
-            return Err(
-                "Username is required unless an Identity or Group supplies it.".to_string(),
-            );
+        if username.chars().any(char::is_whitespace) {
+            return Err("Username cannot contain spaces.".to_string());
         }
         let zt_trimmed = self.zerotier.trim();
         if !zt_trimmed.is_empty() {
@@ -203,7 +224,7 @@ impl ServerFormState {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .collect();
-        let keepalive_secs: u16 = self.keepalive_secs.trim().parse().unwrap_or(30);
+        let keepalive_secs = parse_keepalive_field(&self.keepalive_secs)?;
 
         Ok(ServerConfigInput {
             id: self.editing_id.clone(),
@@ -237,6 +258,48 @@ impl ServerFormState {
             saved_tunnels: Vec::new(),
             auto_log: self.auto_log,
         })
+    }
+}
+
+/// The Port box of the host form. Empty saves `group_port`, the Default Port
+/// of the host's group chain, or 22 when there is none. The form always saves
+/// a real port, never 0, because .glyph exports, glyph-cli and the API use the
+/// stored port as it is. Anything that is not a port is an error instead of
+/// quietly becoming 22.
+pub fn parse_port_field(text: &str, group_port: Option<u16>) -> Result<u16, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(group_port.filter(|&p| p > 0).unwrap_or(22));
+    }
+    match t.parse::<u16>() {
+        Ok(p) if p > 0 => Ok(p),
+        _ => Err(format!(
+            "\"{t}\" is not a port. Enter a number from 1 to 65535, or leave the box empty."
+        )),
+    }
+}
+
+/// The Keepalive box: seconds between keepalive packets, 0 to send none.
+/// Empty means the default of 30. A typo is an error, not 30.
+pub fn parse_keepalive_field(text: &str) -> Result<u16, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(30);
+    }
+    match t.parse::<u16>() {
+        Ok(s) if s <= 3600 => Ok(s),
+        _ => Err(format!(
+            "\"{t}\" is not a valid keepalive. Enter seconds from 0 (off) to 3600."
+        )),
+    }
+}
+
+/// "Ctrl+K" as it is typed on this system.
+pub fn palette_shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd+K"
+    } else {
+        "Ctrl+K"
     }
 }
 
@@ -419,7 +482,7 @@ pub fn view<'a>(
     let mut header_right = row![button(
         row![
             icons::command(13.0, BRAND_300),
-            text("Ctrl+K")
+            text(palette_shortcut_label())
                 .size(12)
                 .font(FONT_MONO_MEDIUM)
                 .color(BRAND_300),
@@ -822,19 +885,24 @@ pub fn view<'a>(
                     return false;
                 }
             }
+            // The sidebar lists group tags too, so a host matches by the tags
+            // it inherits as well as its own.
             if let Some(tag) = selected_tag {
-                let has_tag = s.tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
-                if !has_tag {
+                if !crate::ui::inherit::has_tag(s, groups, tag) {
                     return false;
                 }
             }
             if !q_lower.is_empty() {
+                // Search what is shown on the card: the name the host really
+                // logs in with and the tags it really has.
                 let hay = format!(
                     "{} {} {} {}",
                     s.name.to_lowercase(),
                     s.host.to_lowercase(),
-                    s.username.to_lowercase(),
-                    s.tags.join(" ").to_lowercase()
+                    crate::ui::inherit::effective_username(s, groups, identities).to_lowercase(),
+                    crate::ui::inherit::effective_tags(s, groups)
+                        .join(" ")
+                        .to_lowercase()
                 );
                 if !hay.contains(&q_lower) {
                     return false;
@@ -976,7 +1044,7 @@ pub fn view<'a>(
         for chunk in filtered.chunks(cols) {
             let mut r = row![].spacing(14).width(Length::Fill);
             for srv in chunk {
-                r = r.push(view_server_card(srv, groups));
+                r = r.push(view_server_card(srv, groups, identities));
             }
             for _ in chunk.len()..cols {
                 r = r.push(space().width(Length::Fill));
@@ -1069,6 +1137,49 @@ fn view_server_form<'a>(
         .cloned()
         .or_else(|| identity_options.first().cloned());
 
+    // What an empty Username or Port box resolves to, shown as the
+    // placeholder and spelled out under the row.
+    let inherited_user = crate::ui::inherit::inherited_username(
+        f.identity_id.as_deref(),
+        f.group_id.as_deref(),
+        groups,
+        identities,
+    );
+    let inherited_port = crate::ui::inherit::inherited_port(f.group_id.as_deref(), groups);
+    let user_placeholder = inherited_user.unwrap_or("root").to_string();
+    let port_placeholder = inherited_port.unwrap_or(22).to_string();
+    let user_note = if !f.username.trim().is_empty() {
+        match inherited_user {
+            Some(u) if u != f.username.trim() => format!(
+                "Username \"{}\" is used instead of \"{u}\" from the identity or group.",
+                f.username.trim()
+            ),
+            _ => String::new(),
+        }
+    } else {
+        match inherited_user {
+            Some(u) => format!("Username empty: signs in as \"{u}\" from the identity or group."),
+            None => "Username empty: signs in as \"root\".".to_string(),
+        }
+    };
+    let port_note = match (parse_port_field(&f.port, inherited_port), inherited_port) {
+        (Err(e), _) => e,
+        (Ok(_), Some(p)) if f.port.trim().is_empty() => {
+            format!("Port empty: saves {p}, the group's port.")
+        }
+        (Ok(_), None) if f.port.trim().is_empty() => "Port empty: uses 22.".to_string(),
+        (Ok(own), Some(p)) if own != p => {
+            format!("Port {own} is used instead of the group's {p}.")
+        }
+        _ => String::new(),
+    };
+    let port_bad = parse_port_field(&f.port, inherited_port).is_err();
+    let inherit_notes = [user_note, port_note]
+        .into_iter()
+        .filter(|n| !n.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ");
+
     let mut form_col = column![
         text(title).size(15).font(FONT_UI_BOLD).color(BRAND_300),
         row![
@@ -1091,7 +1202,7 @@ fn view_server_form<'a>(
         row![
             container(labeled_input(
                 "Port",
-                "22",
+                &port_placeholder,
                 &f.port,
                 false,
                 ManagerMsg::FormPortChanged,
@@ -1099,7 +1210,7 @@ fn view_server_form<'a>(
             .width(Length::FillPortion(1)),
             container(labeled_input(
                 "Username",
-                "root",
+                &user_placeholder,
                 &f.username,
                 false,
                 ManagerMsg::FormUsernameChanged,
@@ -1140,6 +1251,9 @@ fn view_server_form<'a>(
             .width(Length::FillPortion(3)),
         ]
         .spacing(12),
+        text(inherit_notes)
+            .size(11)
+            .color(if port_bad { RED_400 } else { TEXT_MUTED }),
         row![
             container(
                 column![
@@ -1259,11 +1373,9 @@ fn view_server_form<'a>(
             jump_options.push(ProxyJumpPick {
                 id: Some(s.id.clone()),
                 label: format!(
-                    "{} ({}@{}:{})",
+                    "{} ({})",
                     if s.name.is_empty() { &s.host } else { &s.name },
-                    s.username,
-                    s.host,
-                    s.port
+                    crate::ui::inherit::endpoint_label(s, groups, identities),
                 ),
             });
         }
@@ -1348,11 +1460,9 @@ fn view_server_form<'a>(
                     container(
                         column![
                             text(match &f.zt_node_id {
-                                Some(nid) => format!(
-                                    "ZeroTier Network ID (Built-in Node: {nid})"
-                                ),
-                                None => "ZeroTier Network ID (16 hex chars, built-in node)"
-                                    .to_string(),
+                                Some(nid) => format!("ZeroTier Network ID (Built-in Node: {nid})"),
+                                None =>
+                                    "ZeroTier Network ID (16 hex chars, built-in node)".to_string(),
                             })
                             .size(11)
                             .color(TEXT_SECONDARY),
@@ -1491,10 +1601,19 @@ fn view_server_form<'a>(
         .into()
 }
 
-fn view_server_card<'a>(s: &'a ServerSummary, groups: &'a [HostGroup]) -> Element<'a, ManagerMsg> {
+fn view_server_card<'a>(
+    s: &'a ServerSummary,
+    groups: &'a [HostGroup],
+    identities: &'a [IdentitySummary],
+) -> Element<'a, ManagerMsg> {
     let raw_title = if s.name.is_empty() { &s.host } else { &s.name };
     let title = truncate_ellipsis(raw_title, 22);
-    let subtitle = truncate_ellipsis(&format!("{}@{}:{}", s.username, s.host, s.port), 28);
+    // The user and port the connection will really use, after the identity
+    // and the group have filled in what the host leaves empty.
+    let subtitle = truncate_ellipsis(
+        &crate::ui::inherit::endpoint_label(s, groups, identities),
+        28,
+    );
     let sid_edit = s.id.clone();
     let sid_del = s.id.clone();
     let sid_conn = s.id.clone();
@@ -1666,7 +1785,7 @@ fn view_server_card<'a>(s: &'a ServerSummary, groups: &'a [HostGroup]) -> Elemen
 
 fn labeled_input<'a>(
     label: &'a str,
-    placeholder: &'a str,
+    placeholder: &str,
     val: &'a str,
     secure: bool,
     on_input: impl Fn(String) -> ManagerMsg + 'a,
@@ -1685,7 +1804,100 @@ fn labeled_input<'a>(
     .into()
 }
 
-#[allow(dead_code)]
-fn _keep_unused() {
-    let _ = (DARK_600, TEXT_MUTED);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(host: &str) -> ServerFormState {
+        ServerFormState {
+            host: host.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_new_host_does_not_pin_root_or_22() {
+        // Pre-filled "root" and "22" overrode the identity's user and the
+        // group's port on every host made through the form.
+        let f = ServerFormState::default();
+        assert_eq!(f.username, "");
+        assert_eq!(f.port, "");
+    }
+
+    fn group(id: &str, default_port: Option<u16>) -> HostGroup {
+        HostGroup {
+            id: id.into(),
+            name: format!("grp-{id}"),
+            parent_id: None,
+            identity_id: None,
+            proxy_jump_id: None,
+            default_port,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn empty_port_saves_the_group_port_or_22_never_0() {
+        assert_eq!(parse_port_field("", Some(2222)), Ok(2222));
+        assert_eq!(parse_port_field("  ", None), Ok(22));
+        assert_eq!(parse_port_field("", Some(0)), Ok(22));
+        assert_eq!(parse_port_field(" 2200 ", Some(2222)), Ok(2200));
+        for bad in ["0", "22x", "65536", "-22", "ssh"] {
+            assert!(parse_port_field(bad, Some(2222)).is_err(), "{bad:?}");
+            assert!(parse_port_field(bad, None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn keepalive_typo_is_an_error_not_thirty() {
+        assert_eq!(parse_keepalive_field(""), Ok(30));
+        assert_eq!(parse_keepalive_field("0"), Ok(0));
+        assert_eq!(parse_keepalive_field(" 45 "), Ok(45));
+        for bad in ["3o", "-1", "3601", "1.5"] {
+            assert!(parse_keepalive_field(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn form_with_an_identity_saves_an_empty_username() {
+        let mut f = form("10.0.0.5");
+        f.identity_id = Some("ident-1".into());
+        let input = f.to_input(&[]).expect("valid");
+        assert_eq!(input.username, "", "the identity supplies the user");
+        assert_eq!(input.port, 22, "no group: nothing to inherit a port from");
+
+        // A group without a Default Port: 22, as before, not 0.
+        f.group_id = Some("grp-1".into());
+        assert_eq!(f.to_input(&[group("grp-1", None)]).expect("valid").port, 22);
+    }
+
+    #[test]
+    fn form_rejects_what_it_used_to_coerce() {
+        assert!(form("").to_input(&[]).is_err());
+        assert!(form("my host").to_input(&[]).is_err());
+        let mut f = form("10.0.0.5");
+        f.port = "ssh".into();
+        assert!(f.to_input(&[]).is_err());
+        f.port = "22".into();
+        f.keepalive_secs = "soon".into();
+        assert!(f.to_input(&[]).is_err());
+        f.keepalive_secs = "30".into();
+        f.username = "two words".into();
+        assert!(f.to_input(&[]).is_err());
+        f.username = "deploy".into();
+        assert!(f.to_input(&[]).is_ok());
+    }
+
+    #[test]
+    fn a_host_in_a_group_saves_the_real_port_not_0() {
+        // Port 0 would reach .glyph exports, glyph-cli and the API as-is.
+        let mut f = form("10.0.0.5");
+        f.group_id = Some("grp-1".into());
+        let groups = [group("grp-1", Some(2222))];
+        let input = f.to_input(&groups).expect("valid");
+        assert_eq!(input.port, 2222);
+        assert_ne!(input.port, crate::ui::inherit::INHERIT_PORT);
+        // A host already stored with 0 is still edited as an empty box.
+        assert!(parse_port_field("0", Some(2222)).is_err());
+    }
 }

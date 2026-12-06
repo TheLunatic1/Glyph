@@ -28,7 +28,9 @@ impl LocalPtyHandle {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
-        let _ = self.cmd_tx.send(LocalPtyCmd::Resize(cols.max(10), rows.max(4)));
+        let _ = self
+            .cmd_tx
+            .send(LocalPtyCmd::Resize(cols.max(10), rows.max(4)));
     }
 
     pub fn close(&self) {
@@ -131,7 +133,10 @@ impl LocalPtySession {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            if ev_read.send(LocalPtyEvent::Data(buf[..n].to_vec())).is_err() {
+                            if ev_read
+                                .send(LocalPtyEvent::Data(buf[..n].to_vec()))
+                                .is_err()
+                            {
                                 break;
                             }
                         }

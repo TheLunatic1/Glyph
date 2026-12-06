@@ -1,9 +1,11 @@
 use crate::theme::{
-    brand_button, danger_ghost_button, dark_card, dark_input, dark_scrollable, glass_panel,
-    ghost_icon_button, modal_card, rgba, secondary_button, BRAND_400, BRAND_500, DARK_700,
-    DARK_800, FONT_MONO, FONT_MONO_BOLD, FONT_UI_BOLD, FONT_UI_SEMIBOLD, GREEN_400, GREEN_500,
-    RED_400, RED_500, TEXT_LIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400, YELLOW_500,
+    brand_button, danger_ghost_button, dark_card, dark_input, dark_scrollable, ghost_icon_button,
+    glass_panel, modal_card, rgba, secondary_button, BRAND_400, BRAND_500, DARK_700, DARK_800,
+    FONT_MONO, FONT_MONO_BOLD, FONT_UI_BOLD, FONT_UI_SEMIBOLD, GREEN_400, GREEN_500, RED_400,
+    RED_500, TEXT_LIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400, YELLOW_500,
 };
+use crate::ui::confirm::{confirm_row, PendingDelete};
+use crate::ui::hint::tip;
 use crate::ui::icons;
 use glyph_core::models::SecretSummary;
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
@@ -27,6 +29,35 @@ pub struct SecretsPageState {
     pub bundle_modal: Option<SecretsBundleMode>,
     pub bundle_password: String,
     pub show_bundle_password: bool,
+    /// The secret whose delete button was clicked and waits for "Delete".
+    pub confirm_delete: PendingDelete,
+}
+
+impl SecretsPageState {
+    /// Escape: closes the delete question, then the import / export form.
+    pub fn close_innermost(&mut self) -> bool {
+        if self.confirm_delete.cancel() {
+            return true;
+        }
+        if self.bundle_modal.take().is_some() {
+            self.clear_bundle_passwords();
+            return true;
+        }
+        false
+    }
+
+    pub fn clear_bundle_passwords(&mut self) {
+        self.bundle_password.clear();
+        self.show_bundle_password = false;
+    }
+}
+
+/// What is wrong with the password of an export or import, if anything.
+pub fn bundle_password_error(password: &str) -> Option<&'static str> {
+    if password.is_empty() {
+        return Some("Enter the backup password.");
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +67,10 @@ pub enum SecretsPageMsg {
     ToggleShowValue,
     AddSubmit,
     CopyValue(String),
+    /// First click on the bin: show the question.
+    AskDelete(String),
+    CancelDelete,
+    /// "Delete" in the question.
     Delete(String),
     OpenExportModal,
     OpenImportModal,
@@ -107,7 +142,7 @@ pub fn view<'a>(
             container(
                 row![
                     icons::alert_triangle(15.0, YELLOW_400),
-                    text("OS keychain unavailable — secrets are secured with machine-wrapped encryption.")
+                    text("OS keychain unavailable — the vault key is kept in a key file in Glyph's data folder, protected only by file permissions (see Settings > Security & Hosts).")
                         .size(12)
                         .color(YELLOW_400),
                 ]
@@ -152,18 +187,28 @@ pub fn view<'a>(
                     .font(FONT_MONO)
                     .width(Length::FillPortion(3))
                     .style(dark_input),
-                button(if st.show_value {
-                    icons::eye_off(15.0, TEXT_SECONDARY)
-                } else {
-                    icons::eye(15.0, TEXT_SECONDARY)
-                })
-                .padding([9, 10])
-                .style(secondary_button)
-                .on_press(SecretsPageMsg::ToggleShowValue),
+                tip(
+                    button(if st.show_value {
+                        icons::eye_off(15.0, TEXT_SECONDARY)
+                    } else {
+                        icons::eye(15.0, TEXT_SECONDARY)
+                    })
+                    .padding([9, 10])
+                    .style(secondary_button)
+                    .on_press(SecretsPageMsg::ToggleShowValue),
+                    if st.show_value {
+                        "Hide value"
+                    } else {
+                        "Show value"
+                    },
+                ),
                 button(
                     row![
                         icons::plus(14.0, Color::WHITE),
-                        text("Add").size(13).font(FONT_UI_SEMIBOLD).color(Color::WHITE),
+                        text("Add")
+                            .size(13)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(Color::WHITE),
                     ]
                     .spacing(6)
                     .align_y(alignment::Vertical::Center),
@@ -202,14 +247,18 @@ pub fn view<'a>(
                             .font(FONT_UI_BOLD)
                             .color(TEXT_PRIMARY),
                         space().width(Length::Fill),
-                        button(icons::x_close(14.0, TEXT_SECONDARY))
-                            .padding(4)
-                            .style(ghost_icon_button)
-                            .on_press(SecretsPageMsg::CloseBundleModal),
+                        tip(
+                            button(icons::x_close(14.0, TEXT_SECONDARY))
+                                .padding(4)
+                                .style(ghost_icon_button)
+                                .on_press(SecretsPageMsg::CloseBundleModal),
+                            "Close (Esc)",
+                        ),
                     ]
                     .align_y(alignment::Vertical::Center),
                     row![
-                        text_input("Master Password (AES-256-GCM + scrypt)", &st.bundle_password)
+                        text_input("Backup password", &st.bundle_password)
+                            .id(crate::ui::focus::SECRETS_BUNDLE_INPUT)
                             .secure(!st.show_bundle_password)
                             .on_input(SecretsPageMsg::BundlePasswordInput)
                             .on_submit(SecretsPageMsg::BundleSubmit)
@@ -217,6 +266,8 @@ pub fn view<'a>(
                             .size(13)
                             .width(Length::Fill)
                             .style(dark_input),
+                    ]
+                    .push(tip(
                         button(if st.show_bundle_password {
                             icons::eye_off(15.0, TEXT_SECONDARY)
                         } else {
@@ -225,6 +276,13 @@ pub fn view<'a>(
                         .padding([8, 10])
                         .style(secondary_button)
                         .on_press(SecretsPageMsg::ToggleBundlePassword),
+                        if st.show_bundle_password {
+                            "Hide password"
+                        } else {
+                            "Show password"
+                        },
+                    ))
+                    .push(
                         button(
                             text(action_label)
                                 .size(12)
@@ -234,9 +292,19 @@ pub fn view<'a>(
                         .padding([8, 14])
                         .style(brand_button)
                         .on_press(SecretsPageMsg::BundleSubmit),
-                    ]
+                    )
                     .spacing(8)
                     .align_y(alignment::Vertical::Center),
+                    text(match mode {
+                        SecretsBundleMode::Export => {
+                            "The backup can only be opened with this password. It cannot be recovered if it is lost."
+                        }
+                        SecretsBundleMode::Import => {
+                            "Enter the password the backup was exported with."
+                        }
+                    })
+                    .size(11)
+                    .color(TEXT_MUTED),
                 ]
                 .spacing(10),
             )
@@ -320,6 +388,23 @@ pub fn view<'a>(
             for item in pair {
                 let is_copied = st.copied_id.as_deref() == Some(item.id.as_str());
                 let sid = item.id.clone();
+                let asking = st.confirm_delete.is_asking(&item.id);
+                let delete_el: Element<'a, SecretsPageMsg> = if asking {
+                    confirm_row(
+                        "Delete this secret?",
+                        "Delete",
+                        SecretsPageMsg::Delete(sid.clone()),
+                        SecretsPageMsg::CancelDelete,
+                    )
+                } else {
+                    tip(
+                        button(icons::trash(13.0, RED_400))
+                            .padding([6, 8])
+                            .style(danger_ghost_button)
+                            .on_press(SecretsPageMsg::AskDelete(sid.clone())),
+                        "Delete secret",
+                    )
+                };
                 let card = container(
                     row![
                         container(icons::key(15.0, BRAND_400))
@@ -339,9 +424,13 @@ pub fn view<'a>(
                                 .size(13)
                                 .font(FONT_MONO_BOLD)
                                 .color(TEXT_PRIMARY),
-                            text("Encrypted via OS Keychain")
-                                .size(11)
-                                .color(TEXT_MUTED),
+                            text(if encryption_available {
+                                "Encrypted; key in the OS keychain"
+                            } else {
+                                "Encrypted; key kept on this computer"
+                            })
+                            .size(11)
+                            .color(TEXT_MUTED),
                         ]
                         .spacing(2),
                         space().width(Length::Fill),
@@ -362,10 +451,7 @@ pub fn view<'a>(
                         .padding([6, 10])
                         .style(secondary_button)
                         .on_press(SecretsPageMsg::CopyValue(sid.clone())),
-                        button(icons::trash(13.0, RED_400))
-                            .padding([6, 8])
-                            .style(danger_ghost_button)
-                            .on_press(SecretsPageMsg::Delete(sid)),
+                        delete_el,
                     ]
                     .spacing(10)
                     .align_y(alignment::Vertical::Center),
@@ -386,12 +472,36 @@ pub fn view<'a>(
         }
     }
 
-    body = body.push(
-        scrollable(grid)
-            .height(Length::Fill)
-            .style(dark_scrollable),
-    );
+    body = body.push(scrollable(grid).height(Length::Fill).style(dark_scrollable));
 
     let _ = DARK_700;
     body.width(Length::Fill).height(Length::Fill).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundle_needs_a_password() {
+        // Export and import take the password once, as in 3.0.3.
+        assert!(bundle_password_error("").is_some());
+        assert_eq!(bundle_password_error("pw"), None);
+    }
+
+    #[test]
+    fn escape_closes_the_question_before_the_form() {
+        let mut st = SecretsPageState {
+            bundle_modal: Some(SecretsBundleMode::Export),
+            bundle_password: "pw".into(),
+            ..Default::default()
+        };
+        st.confirm_delete.ask("s1");
+        assert!(st.close_innermost());
+        assert!(st.bundle_modal.is_some());
+        assert!(st.close_innermost());
+        assert!(st.bundle_modal.is_none());
+        assert!(st.bundle_password.is_empty());
+        assert!(!st.close_innermost());
+    }
 }

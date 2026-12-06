@@ -77,7 +77,11 @@ pub fn view<'a>(active_tab: ServerTab) -> Element<'a, SidebarMsg> {
                 icon,
                 text(label)
                     .size(14)
-                    .font(if is_active { FONT_UI_SEMIBOLD } else { crate::theme::FONT_UI })
+                    .font(if is_active {
+                        FONT_UI_SEMIBOLD
+                    } else {
+                        crate::theme::FONT_UI
+                    })
                     .color(if is_active { BRAND_400 } else { TEXT_LIGHT }),
             ]
             .spacing(12)

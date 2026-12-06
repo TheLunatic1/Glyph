@@ -1,4 +1,15 @@
-name: Security Guard
+name: Known-indicator tripwire
+
+# What this is: a search for the exact strings of ONE known piece of malware,
+# the JavaScript dropper that was found in two commits of this repository's
+# old Electron history (see SECURITY.md), plus the trick it used to hide: code
+# pushed far off-screen behind a long run of spaces or tabs.
+#
+# What this is not: a malware scanner, a dependency audit or a code review. It
+# cannot recognise anything it does not already know by name; renaming one
+# variable gets past it, and a pull request can edit this file. Its only job is
+# to fail loudly if that same payload, or a lazy copy of it, comes back.
+# Dependency checks (cargo-deny) run in ci.yml.
 
 on:
   push:
@@ -6,29 +17,69 @@ on:
   pull_request:
     branches: ["**"]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: tripwire-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  malware-guard:
-    name: Security Scan
+  known-indicators:
+    name: Known-indicator tripwire
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
-      - name: Scan Files for Malware Signatures
+      - name: Search tracked files for the known indicators
+        shell: bash
         run: |
-          set -e
-          echo "Scanning repository for dropper signatures..."
-          
-          # 1. Check for specific dropper & C2 keywords / variables / addresses
-          if grep -rnEI --exclude-dir={.git,node_modules,dist,build,target,.next,out,.github,vendor} "(0xa322E5f3D311D3080e6f0121063e9aDC2490Ef1a|global\.i\s*=\s*['\"]A11|ygdhqkpCgKxflnUACX|y\$zxQ\$V|_\$jsoToArr|withRpcEndpoints|candidateBlocks|lastSenderTx|decodeAddress|BLOCK_MULTIPLE|NONCE_FANOUT|GSkqNNyuJw|WlysIxGuPMcViepbraDjp|zS\$wdno|jRPe_\$pro)" . ; then
-            echo "::error::Malicious signature found in repository!"
-            exit 1
+          set -euo pipefail
+          status=0
+
+          # 1. Indicator strings of the known dropper: wallet address, variable
+          #    names and markers taken from the payload.
+          #
+          #    Every tracked file is searched, binary files included, in every
+          #    directory. Only two files are skipped, by exact path, because
+          #    they have to spell the strings out: this workflow, and
+          #    SECURITY.md, which documents the incident. Neither is executed
+          #    by any build. Check 2 still covers both.
+          indicators='(0xa322E5f3D311D3080e6f0121063e9aDC2490Ef1a|global\.i\s*=\s*['"'"'"]A11|ygdhqkpCgKxflnUACX|y\$zxQ\$V|_\$jsoToArr|withRpcEndpoints|candidateBlocks|lastSenderTx|decodeAddress|BLOCK_MULTIPLE|NONCE_FANOUT|GSkqNNyuJw|WlysIxGuPMcViepbraDjp|zS\$wdno|jRPe_\$pro)'
+          hits="$(git ls-files -z -- . \
+              ':(exclude,top).github/workflows/security-guard.yml' \
+              ':(exclude,top)SECURITY.md' \
+            | xargs -0 -r grep -lEa -e "$indicators" -- || true)"
+          if [ -n "$hits" ]; then
+            echo "::error::Indicator strings of the known dropper were found in these files:"
+            printf '%s\n' "$hits"
+            status=1
           fi
 
-          # 2. Check for hidden payloads behind massive whitespace / tabs
-          if grep -rnEI --exclude-dir={.git,node_modules,dist,build,target,.next,out,.github,vendor} "( {50,}|\t{10,})" . | grep -E "(require|eval|spawn|import|function|global)"; then
-            echo "::error::Suspicious hidden code with whitespace padding detected!"
-            exit 1
+          # 2. Code hidden behind padding, as the known payload was: visible
+          #    text, then at least 50 spaces or 10 tabs, then more text, on a
+          #    line that also contains a word a script payload needs. The
+          #    padding has to sit BETWEEN two pieces of text, so indentation at
+          #    the start of a line never matches, however deep it is. Matching
+          #    is done on the line itself, not on the file name.
+          tab="$(printf '\t')"
+          word='(require|eval|spawn|import|function|global)'
+          pad="( {50,}|${tab}{10,})"
+          padded="$(git ls-files -z \
+            | xargs -0 -r grep -HnEI \
+                -e "${word}(.*[^[:space:]])?${pad}[[:space:]]*[^[:space:]]|[^[:space:]]${pad}.*${word}" -- \
+            || true)"
+          if [ -n "$padded" ]; then
+            echo "::error::Text pushed off-screen behind whitespace padding (file:line shown, content cut to 200 characters):"
+            printf '%s\n' "$padded" | cut -c1-200
+            status=1
           fi
 
-          echo "✅ Security check passed. Codebase is clean."
+          if [ "$status" -eq 0 ]; then
+            echo "None of the known indicators were found. This says nothing about code the tripwire does not know."
+          fi
+          exit "$status"

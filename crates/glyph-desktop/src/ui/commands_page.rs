@@ -4,6 +4,8 @@ use crate::theme::{
     DARK_700, DARK_900, FONT_MONO, FONT_UI_BOLD, FONT_UI_SEMIBOLD, GREEN_400, GREEN_500, RED_400,
     TEXT_LIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::ui::confirm::{confirm_row, PendingDelete};
+use crate::ui::hint::tip;
 use crate::ui::icons;
 use glyph_core::models::{CommandSnippet, SnippetPackage};
 use glyph_core::vault::extract_template_vars;
@@ -35,6 +37,25 @@ pub enum CommandsPageMsg {
     DeletePackage(String),
     AddPackageSnippetSubmit,
     DeletePackageSnippet(String, u64),
+    /// First click on a bin: show the question for the item with this key
+    /// (see [`snippet_key`], [`package_key`], [`package_snippet_key`]).
+    AskDelete(String),
+    CancelDelete,
+}
+
+/// Key of a server snippet in the delete question.
+pub fn snippet_key(id: u64) -> String {
+    format!("snippet:{id}")
+}
+
+/// Key of a snippet package in the delete question.
+pub fn package_key(package_id: &str) -> String {
+    format!("package:{package_id}")
+}
+
+/// Key of one snippet of a package in the delete question.
+pub fn package_snippet_key(package_id: &str, id: u64) -> String {
+    format!("package-snippet:{package_id}:{id}")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,6 +68,18 @@ pub struct CommandsPageState {
     pub new_name: String,
     pub new_cmd: String,
     pub error: Option<String>,
+    /// The snippet or package whose bin was clicked and waits for "Delete".
+    pub confirm_delete: PendingDelete,
+}
+
+impl CommandsPageState {
+    /// Escape: closes the delete question, then the new-package form.
+    pub fn close_innermost(&mut self) -> bool {
+        if self.confirm_delete.cancel() {
+            return true;
+        }
+        std::mem::take(&mut self.show_new_pkg)
+    }
 }
 
 pub fn view<'a>(
@@ -55,23 +88,22 @@ pub fn view<'a>(
     packages: &'a [SnippetPackage],
 ) -> Element<'a, CommandsPageMsg> {
     let sub_tabs = row![
-        button(
-            text("This Server")
-                .size(12)
-                .font(FONT_UI_SEMIBOLD)
-                .color(if st.sub_view == CommandsSubView::ServerSnippets {
-                    Color::WHITE
-                } else {
-                    TEXT_SECONDARY
-                }),
-        )
+        button(text("This Server").size(12).font(FONT_UI_SEMIBOLD).color(
+            if st.sub_view == CommandsSubView::ServerSnippets {
+                Color::WHITE
+            } else {
+                TEXT_SECONDARY
+            }
+        ),)
         .padding([7, 12])
         .style(if st.sub_view == CommandsSubView::ServerSnippets {
             brand_button
         } else {
             secondary_button
         })
-        .on_press(CommandsPageMsg::SwitchSubView(CommandsSubView::ServerSnippets)),
+        .on_press(CommandsPageMsg::SwitchSubView(
+            CommandsSubView::ServerSnippets
+        )),
         button(
             text(format!("Global Packages ({})", packages.len()))
                 .size(12)
@@ -110,9 +142,11 @@ pub fn view<'a>(
                 .size(20)
                 .font(FONT_UI_BOLD)
                 .color(TEXT_PRIMARY),
-            text("Run snippets on this session, substitute {{vars}}, or execute across a host group")
-                .size(12)
-                .color(TEXT_SECONDARY),
+            text(
+                "Run snippets on this session, substitute {{vars}}, or execute across a host group"
+            )
+            .size(12)
+            .color(TEXT_SECONDARY),
         ]
         .spacing(2),
         space().width(Length::Fill),
@@ -222,13 +256,18 @@ pub fn view<'a>(
                         let sid = item.id;
                         let sname = item.name.clone();
                         let scmd = item.cmd.clone();
-                        r = r.push(container(snippet_card(
-                            item,
-                            CommandsPageMsg::Run(sid, sname.clone(), scmd.clone()),
-                            CommandsPageMsg::RunOnGroup(sname, scmd),
-                            CommandsPageMsg::Delete(sid),
-                        ))
-                        .width(Length::FillPortion(1)));
+                        let key = snippet_key(sid);
+                        r = r.push(
+                            container(snippet_card(
+                                item,
+                                CommandsPageMsg::Run(sid, sname.clone(), scmd.clone()),
+                                CommandsPageMsg::RunOnGroup(sname, scmd),
+                                CommandsPageMsg::Delete(sid),
+                                st.confirm_delete.is_asking(&key),
+                                CommandsPageMsg::AskDelete(key),
+                            ))
+                            .width(Length::FillPortion(1)),
+                        );
                     }
                     if pair.len() == 1 {
                         r = r.push(space().width(Length::FillPortion(1)));
@@ -237,11 +276,7 @@ pub fn view<'a>(
                 }
             }
 
-            body = body.push(
-                scrollable(grid)
-                    .height(Length::Fill)
-                    .style(dark_scrollable),
-            );
+            body = body.push(scrollable(grid).height(Length::Fill).style(dark_scrollable));
         }
         CommandsSubView::Packages => {
             let active_pkg = packages
@@ -336,10 +371,25 @@ pub fn view<'a>(
                     ]
                     .spacing(2),
                     space().width(Length::Fill),
-                    button(icons::trash(14.0, RED_400))
-                        .padding([6, 10])
-                        .style(danger_ghost_button)
-                        .on_press(CommandsPageMsg::DeletePackage(pkg.id.clone())),
+                    if st.confirm_delete.is_asking(&package_key(&pkg.id)) {
+                        confirm_row(
+                            format!(
+                                "Delete this package and its {} snippet(s)?",
+                                pkg.snippets.len()
+                            ),
+                            "Delete",
+                            CommandsPageMsg::DeletePackage(pkg.id.clone()),
+                            CommandsPageMsg::CancelDelete,
+                        )
+                    } else {
+                        tip(
+                            button(icons::trash(14.0, RED_400))
+                                .padding([6, 10])
+                                .style(danger_ghost_button)
+                                .on_press(CommandsPageMsg::AskDelete(package_key(&pkg.id))),
+                            "Delete package",
+                        )
+                    },
                 ]
                 .align_y(alignment::Vertical::Center);
 
@@ -393,13 +443,18 @@ pub fn view<'a>(
                             let sid = item.id;
                             let sname = item.name.clone();
                             let scmd = item.cmd.clone();
-                            r = r.push(container(snippet_card(
-                                item,
-                                CommandsPageMsg::RunPackageSnippet(sname.clone(), scmd.clone()),
-                                CommandsPageMsg::RunOnGroup(sname, scmd),
-                                CommandsPageMsg::DeletePackageSnippet(pkg.id.clone(), sid),
-                            ))
-                            .width(Length::FillPortion(1)));
+                            let key = package_snippet_key(&pkg.id, sid);
+                            r = r.push(
+                                container(snippet_card(
+                                    item,
+                                    CommandsPageMsg::RunPackageSnippet(sname.clone(), scmd.clone()),
+                                    CommandsPageMsg::RunOnGroup(sname, scmd),
+                                    CommandsPageMsg::DeletePackageSnippet(pkg.id.clone(), sid),
+                                    st.confirm_delete.is_asking(&key),
+                                    CommandsPageMsg::AskDelete(key),
+                                ))
+                                .width(Length::FillPortion(1)),
+                            );
                         }
                         if pair.len() == 1 {
                             r = r.push(space().width(Length::FillPortion(1)));
@@ -408,11 +463,7 @@ pub fn view<'a>(
                     }
                 }
 
-                body = body.push(
-                    scrollable(grid)
-                        .height(Length::Fill)
-                        .style(dark_scrollable),
-                );
+                body = body.push(scrollable(grid).height(Length::Fill).style(dark_scrollable));
             }
         }
     }
@@ -425,22 +476,22 @@ fn snippet_card<'a>(
     on_run: CommandsPageMsg,
     on_group: CommandsPageMsg,
     on_delete: CommandsPageMsg,
+    asking_delete: bool,
+    on_ask_delete: CommandsPageMsg,
 ) -> Element<'a, CommandsPageMsg> {
     let vars = extract_template_vars(&item.cmd);
-    let mut badges = row![
-        container(
-            text(format!("{} uses", item.uses))
-                .size(10)
-                .font(FONT_MONO)
-                .color(BRAND_400),
-        )
-        .padding([2, 8])
-        .style(pill_badge(
-            rgba(BRAND_500, 0.14),
-            rgba(BRAND_500, 0.3),
-            BRAND_400,
-        )),
-    ]
+    let mut badges = row![container(
+        text(format!("{} uses", item.uses))
+            .size(10)
+            .font(FONT_MONO)
+            .color(BRAND_400),
+    )
+    .padding([2, 8])
+    .style(pill_badge(
+        rgba(BRAND_500, 0.14),
+        rgba(BRAND_500, 0.3),
+        BRAND_400,
+    )),]
     .spacing(6);
 
     if !vars.is_empty() {
@@ -508,13 +559,33 @@ fn snippet_card<'a>(
             }
         })
         .on_press(on_run),
-        button(icons::trash(13.0, RED_400))
-            .padding([6, 8])
-            .style(danger_ghost_button)
-            .on_press(on_delete),
     ]
     .spacing(6)
     .align_y(alignment::Vertical::Center);
+    let top = if asking_delete {
+        // The question replaces the bin and takes its own line.
+        column![
+            top,
+            row![
+                space().width(Length::Fill),
+                confirm_row(
+                    "Delete this snippet?",
+                    "Delete",
+                    on_delete,
+                    CommandsPageMsg::CancelDelete,
+                ),
+            ],
+        ]
+        .spacing(8)
+    } else {
+        column![top.push(tip(
+            button(icons::trash(13.0, RED_400))
+                .padding([6, 8])
+                .style(danger_ghost_button)
+                .on_press(on_ask_delete),
+            "Delete snippet",
+        ))]
+    };
 
     let code_box = container(
         text(format!("$ {}", item.cmd))
@@ -546,4 +617,38 @@ fn secondary_card_style(theme: &iced::Theme) -> container::Style {
     let mut st = dark_card(theme);
     st.background = Some(Background::Color(rgba(crate::theme::DARK_800, 0.9)));
     st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_keys_never_collide() {
+        // Snippet 7 of the server, package "7", and snippet 7 of package "7"
+        // are three different things to confirm.
+        let keys = [
+            snippet_key(7),
+            package_key("7"),
+            package_snippet_key("7", 7),
+        ];
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[1], keys[2]);
+        assert_ne!(keys[0], keys[2]);
+        assert_ne!(package_snippet_key("a", 1), package_snippet_key("b", 1));
+    }
+
+    #[test]
+    fn escape_closes_the_question_first() {
+        let mut st = CommandsPageState {
+            show_new_pkg: true,
+            ..Default::default()
+        };
+        st.confirm_delete.ask(snippet_key(1));
+        assert!(st.close_innermost());
+        assert!(st.show_new_pkg);
+        assert!(st.close_innermost());
+        assert!(!st.show_new_pkg);
+        assert!(!st.close_innermost());
+    }
 }

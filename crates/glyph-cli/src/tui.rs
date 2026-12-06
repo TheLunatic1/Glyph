@@ -1,7 +1,10 @@
 use crate::self_update::{APP_VERSION, GLYPH_REPO};
-use crate::ssh_client::{connect_target, run_interactive_shell};
+use crate::ssh_client::{
+    establish_connection, plan_connection, run_interactive_shell, HostKeyPolicy,
+    STATS_UNSUPPORTED_MESSAGE,
+};
 use crate::vault_ops::open_unlocked_vault;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -10,9 +13,12 @@ use crossterm::terminal::{
 use glyph_core::containers::{ContainerAction, ContainerSummary};
 use glyph_core::models::{AuthMethod, ServerSummary, TelemetrySnapshot};
 use glyph_core::ssh::SshSession;
-use glyph_core::telemetry::{TelemetryTracker, GLYPH_STAT_CMD};
-use glyph_core::ui_prefs::{read_ui_launch_mode, spawn_desktop_gui, write_ui_launch_mode, UiLaunchMode};
+use glyph_core::telemetry::{telemetry_unsupported, TelemetryTracker};
+use glyph_core::ui_prefs::{
+    read_ui_launch_mode, spawn_desktop_gui, write_ui_launch_mode, UiLaunchMode,
+};
 use glyph_core::updater::{fetch_latest_release, is_newer_version};
+use glyph_core::vault::VaultManager;
 use glyph_core::zerotier;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -24,8 +30,31 @@ use ratatui::widgets::{
 };
 use ratatui::{Frame, Terminal};
 use std::io::{self, Stdout, Write};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+
+/// The vault is opened (and its app lock answered) once, before the full-screen UI starts,
+/// and then shared with the background connections. Nothing may prompt on the terminal
+/// while the UI owns it.
+type SharedVault = Arc<Mutex<VaultManager>>;
+
+fn lock_vault(vault: &SharedVault) -> Result<MutexGuard<'_, VaultManager>> {
+    vault
+        .lock()
+        .map_err(|_| anyhow!("The vault is unavailable after an internal error; restart Glyph."))
+}
+
+/// Number of log lines fetched for the container log view.
+const CONTAINER_LOG_TAIL: u32 = 500;
+
+/// A container action that changes a running service and waits for the `y` key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingContainerAction {
+    action: ContainerAction,
+    container_id: String,
+    container_name: String,
+}
 
 const BG_DARK: Color = Color::Rgb(15, 17, 26);
 const BG_PANEL: Color = Color::Rgb(22, 26, 39);
@@ -125,6 +154,12 @@ struct AppState {
     container_state: TableState,
     containers_inflight: bool,
     container_logs: Option<(String, String)>,
+    /// How many lines the log view is scrolled up from its end.
+    log_scroll: usize,
+    /// Stop or restart waiting for confirmation.
+    pending_action: Option<PendingContainerAction>,
+    /// The server has no Linux statistics tools; shown instead of a panel of zeros.
+    stats_unsupported: bool,
 }
 
 impl AppState {
@@ -150,6 +185,9 @@ impl AppState {
             container_state: TableState::default(),
             containers_inflight: false,
             container_logs: None,
+            log_scroll: 0,
+            pending_action: None,
+            stats_unsupported: false,
         };
         s.rebuild_filter();
         s
@@ -211,6 +249,8 @@ impl AppState {
 
     fn on_server_selection_changed(&mut self) {
         self.container_logs = None;
+        self.log_scroll = 0;
+        self.pending_action = None;
         let sel_id = self.selected_server().map(|s| s.id.clone());
         if sel_id != self.active_server_id {
             self.disconnect_background_session();
@@ -231,14 +271,29 @@ impl AppState {
         self.container_state.select(None);
         self.containers_inflight = false;
         self.container_logs = None;
+        self.log_scroll = 0;
+        self.pending_action = None;
+        self.stats_unsupported = false;
         self.tracker = TelemetryTracker::new();
+    }
+
+    fn scroll_logs(&mut self, delta: isize) {
+        let total = self
+            .container_logs
+            .as_ref()
+            .map_or(0, |(_, logs)| logs.lines().count());
+        let next = self.log_scroll as isize + delta;
+        self.log_scroll = next.clamp(0, total as isize) as usize;
     }
 }
 
 pub async fn run() -> Result<()> {
+    // Opened once, here, while the terminal is still an ordinary one: this is the only
+    // place the app lock passcode is asked for.
     let vault = open_unlocked_vault()?;
-    let servers = vault.list_servers();
-    drop(vault);
+    // Effective port and username for display (a host in a group may store port 0).
+    let servers = vault.list_servers_effective();
+    let vault: SharedVault = Arc::new(Mutex::new(vault));
 
     let orig_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -275,7 +330,7 @@ pub async fn run() -> Result<()> {
         }
 
         // Poll background Stats / Containers if requested for active server
-        maybe_trigger_pane_work(&mut app, &bg_tx);
+        maybe_trigger_pane_work(&mut app, &vault, &bg_tx);
 
         if let Some(ref mut tg) = term_guard {
             tg.terminal.draw(|f| draw_ui(f, &mut app))?;
@@ -294,18 +349,23 @@ pub async fn run() -> Result<()> {
                         drop(term_guard.take());
                         println!("\nConnecting via Glyph SSH...");
 
+                        // The full-screen UI is gone, so an unknown host key can be shown
+                        // and confirmed here. The vault lock is never held while waiting
+                        // on the network.
                         let connect_res: Result<()> = async {
-                            let mut v = open_unlocked_vault()?;
-                            let conn = connect_target(
-                                &mut v,
-                                &server_id,
-                                false,
-                                None,
-                                None,
-                                None,
-                                true,
-                            )
-                            .await?;
+                            let plan = {
+                                let mut v = lock_vault(&vault)?;
+                                v.refresh()?;
+                                plan_connection(&v, &server_id, None, None, None)?
+                            };
+                            let (conn, record) =
+                                establish_connection(plan, HostKeyPolicy::Prompt, true).await?;
+                            {
+                                let mut v = lock_vault(&vault)?;
+                                for problem in record.save(&mut v) {
+                                    eprintln!("Warning: {problem}");
+                                }
+                            }
                             run_interactive_shell(conn).await
                         }
                         .await;
@@ -320,16 +380,26 @@ pub async fn run() -> Result<()> {
                         }
 
                         // Refresh servers after SSH (OS / known_hosts may have updated)
-                        if let Ok(v) = open_unlocked_vault() {
-                            app.servers = v.list_servers();
-                            app.zt_node_id = zerotier::local_node_id_if_known();
-                            app.rebuild_filter();
-                        }
-                        if let Some(msg) = err_note {
-                            app.status_msg = format!("Error: {msg}");
-                        } else {
-                            app.status_msg = "SSH session ended cleanly.".to_string();
-                        }
+                        let reloaded = lock_vault(&vault).and_then(|mut v| {
+                            v.refresh()?;
+                            Ok(v.list_servers_effective())
+                        });
+                        let reload_note = match reloaded {
+                            Ok(servers) => {
+                                app.servers = servers;
+                                app.zt_node_id = zerotier::local_node_id_if_known();
+                                app.rebuild_filter();
+                                None
+                            }
+                            Err(e) => Some(format!("{e:#}")),
+                        };
+                        app.status_msg = match (err_note, reload_note) {
+                            (Some(msg), _) => format!("Error: {msg}"),
+                            (None, Some(msg)) => format!(
+                                "SSH session ended, but the server list could not be reloaded: {msg}"
+                            ),
+                            (None, None) => "SSH session ended cleanly.".to_string(),
+                        };
                         term_guard = Some(TuiTerminal::enter()?);
                     }
                 }
@@ -348,9 +418,44 @@ enum KeyOutcome {
     OpenSsh(String),
 }
 
-fn handle_key(app: &mut AppState, kev: KeyEvent, bg_tx: &mpsc::UnboundedSender<BgMsg>) -> KeyOutcome {
+fn handle_key(
+    app: &mut AppState,
+    kev: KeyEvent,
+    bg_tx: &mpsc::UnboundedSender<BgMsg>,
+) -> KeyOutcome {
     if kev.modifiers.contains(KeyModifiers::CONTROL) && kev.code == KeyCode::Char('c') {
         return KeyOutcome::Quit;
+    }
+
+    // A stop or restart is waiting: only `y` runs it, every other key cancels it and
+    // does nothing else.
+    if let Some(pending) = app.pending_action.take() {
+        if matches!(kev.code, KeyCode::Char('y' | 'Y')) {
+            run_docker_action(app, pending, bg_tx);
+        } else {
+            app.status_msg = format!(
+                "Cancelled: {} was not {}.",
+                pending.container_name,
+                past_tense(pending.action)
+            );
+        }
+        return KeyOutcome::Continue;
+    }
+
+    if app.container_logs.is_some() {
+        let scrolled = match kev.code {
+            KeyCode::Up | KeyCode::Char('k') => Some(1),
+            KeyCode::Down | KeyCode::Char('j') => Some(-1),
+            KeyCode::PageUp => Some(20),
+            KeyCode::PageDown => Some(-20),
+            KeyCode::Home => Some(isize::MAX / 2),
+            KeyCode::End => Some(isize::MIN / 2),
+            _ => None,
+        };
+        if let Some(delta) = scrolled {
+            app.scroll_logs(delta);
+            return KeyOutcome::Continue;
+        }
     }
 
     if app.search_mode {
@@ -378,6 +483,7 @@ fn handle_key(app: &mut AppState, kev: KeyEvent, bg_tx: &mpsc::UnboundedSender<B
         KeyCode::Esc => {
             if app.container_logs.is_some() {
                 app.container_logs = None;
+                app.log_scroll = 0;
             } else if !app.search_query.is_empty() {
                 app.search_query.clear();
                 app.rebuild_filter();
@@ -392,14 +498,20 @@ fn handle_key(app: &mut AppState, kev: KeyEvent, bg_tx: &mpsc::UnboundedSender<B
             app.search_mode = true;
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            if app.pane == RightPane::Containers && !app.containers.is_empty() && kev.modifiers.contains(KeyModifiers::SHIFT) {
+            if app.pane == RightPane::Containers
+                && !app.containers.is_empty()
+                && kev.modifiers.contains(KeyModifiers::SHIFT)
+            {
                 move_container_sel(app, -1);
             } else {
                 app.move_selection(-1);
             }
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if app.pane == RightPane::Containers && !app.containers.is_empty() && kev.modifiers.contains(KeyModifiers::SHIFT) {
+            if app.pane == RightPane::Containers
+                && !app.containers.is_empty()
+                && kev.modifiers.contains(KeyModifiers::SHIFT)
+            {
                 move_container_sel(app, 1);
             } else {
                 app.move_selection(1);
@@ -415,6 +527,7 @@ fn handle_key(app: &mut AppState, kev: KeyEvent, bg_tx: &mpsc::UnboundedSender<B
         KeyCode::Char('s') => {
             app.pane = RightPane::Stats;
             app.container_logs = None;
+            app.stats_unsupported = false;
             app.last_stat_poll = Instant::now() - Duration::from_secs(10);
         }
         KeyCode::Char('d') => {
@@ -435,6 +548,7 @@ fn handle_key(app: &mut AppState, kev: KeyEvent, bg_tx: &mpsc::UnboundedSender<B
                 if app.active_server_id.as_deref() == Some(srv.id.as_str()) {
                     match app.pane {
                         RightPane::Stats => {
+                            app.stats_unsupported = false;
                             app.last_stat_poll = Instant::now() - Duration::from_secs(10);
                         }
                         RightPane::Containers => trigger_containers_refresh(app, &srv.id, bg_tx),
@@ -444,13 +558,13 @@ fn handle_key(app: &mut AppState, kev: KeyEvent, bg_tx: &mpsc::UnboundedSender<B
             }
         }
         KeyCode::Char('r') if app.pane == RightPane::Containers => {
-            trigger_docker_action(app, ContainerAction::Restart, bg_tx);
+            request_docker_action(app, ContainerAction::Restart, bg_tx);
         }
         KeyCode::Char('t') if app.pane == RightPane::Containers => {
-            trigger_docker_action(app, ContainerAction::Start, bg_tx);
+            request_docker_action(app, ContainerAction::Start, bg_tx);
         }
         KeyCode::Char('x') if app.pane == RightPane::Containers => {
-            trigger_docker_action(app, ContainerAction::Stop, bg_tx);
+            request_docker_action(app, ContainerAction::Stop, bg_tx);
         }
         KeyCode::Char('l') if app.pane == RightPane::Containers => {
             trigger_docker_logs(app, bg_tx);
@@ -514,7 +628,11 @@ fn move_container_sel(app: &mut AppState, delta: isize) {
     app.container_state.select(Some(next));
 }
 
-fn maybe_trigger_pane_work(app: &mut AppState, bg_tx: &mpsc::UnboundedSender<BgMsg>) {
+fn maybe_trigger_pane_work(
+    app: &mut AppState,
+    vault: &SharedVault,
+    bg_tx: &mpsc::UnboundedSender<BgMsg>,
+) {
     if app.pane == RightPane::Details {
         return;
     }
@@ -530,10 +648,24 @@ fn maybe_trigger_pane_work(app: &mut AppState, bg_tx: &mpsc::UnboundedSender<BgM
         app.status_msg = format!("Connecting telemetry/Docker channel to {}...", srv.name);
         let tx = bg_tx.clone();
         let sid = srv.id.clone();
+        let vault = Arc::clone(vault);
         tokio::spawn(async move {
+            // This runs behind the full-screen UI, so it can neither show a host key nor
+            // ask about one: an unknown or changed key is refused, never trusted. The
+            // vault was unlocked before the UI started and is not asked for again.
             let res: Result<(SshSession, Option<String>)> = async {
-                let mut v = open_unlocked_vault()?;
-                let conn = connect_target(&mut v, &sid, true, None, None, None, false).await?;
+                let plan = {
+                    let mut v = lock_vault(&vault)?;
+                    v.refresh()?;
+                    plan_connection(&v, &sid, None, None, None)?
+                };
+                let (conn, record) =
+                    establish_connection(plan, HostKeyPolicy::RefuseSilently, false).await?;
+                {
+                    let mut v = lock_vault(&vault)?;
+                    // Only the detected OS can be in the record: no key was accepted.
+                    let _ = record.save(&mut v);
+                }
                 Ok((conn.session, conn.os))
             }
             .await;
@@ -558,7 +690,10 @@ fn maybe_trigger_pane_work(app: &mut AppState, bg_tx: &mpsc::UnboundedSender<BgM
 
     match app.pane {
         RightPane::Stats => {
-            if !app.stats_inflight && app.last_stat_poll.elapsed() >= Duration::from_secs(3) {
+            if !app.stats_inflight
+                && !app.stats_unsupported
+                && app.last_stat_poll.elapsed() >= Duration::from_secs(3)
+            {
                 let Some(sess) = app.active_session.clone() else {
                     return;
                 };
@@ -566,9 +701,8 @@ fn maybe_trigger_pane_work(app: &mut AppState, bg_tx: &mpsc::UnboundedSender<BgM
                 app.last_stat_poll = Instant::now();
                 let sid = srv.id.clone();
                 let tx = bg_tx.clone();
-                // Clone not needed for TelemetryTracker? We parse raw inside handle_bg_msg? Wait: pass raw text or update tracker in handle_bg_msg.
                 tokio::spawn(async move {
-                    match sess.exec(GLYPH_STAT_CMD).await {
+                    match sess.telemetry_raw().await {
                         Ok(raw) => {
                             let _ = tx.send(BgMsg::StatsUpdated {
                                 server_id: sid,
@@ -626,29 +760,72 @@ fn trigger_containers_refresh(
     });
 }
 
-fn trigger_docker_action(
+fn past_tense(action: ContainerAction) -> &'static str {
+    match action {
+        ContainerAction::Start => "started",
+        ContainerAction::Stop => "stopped",
+        ContainerAction::Restart => "restarted",
+    }
+}
+
+/// Handles the start / stop / restart keys. Starting a container runs at once; stopping
+/// or restarting one interrupts a service, so it is only armed here and runs when the
+/// next key is `y`.
+fn request_docker_action(
     app: &mut AppState,
     action: ContainerAction,
     bg_tx: &mpsc::UnboundedSender<BgMsg>,
 ) {
-    let Some(sess) = app.active_session.clone() else {
-        return;
-    };
     let Some(idx) = app.container_state.selected() else {
         return;
     };
-    let Some(container) = app.containers.get(idx).cloned() else {
+    let Some(container) = app.containers.get(idx) else {
         return;
     };
+    let pending = PendingContainerAction {
+        action,
+        container_id: container.id.clone(),
+        container_name: container.name.clone(),
+    };
+    if action == ContainerAction::Start {
+        run_docker_action(app, pending, bg_tx);
+        return;
+    }
+    app.status_msg = format!(
+        "{} container {}? Press y to confirm, any other key to cancel.",
+        if action == ContainerAction::Stop {
+            "Stop"
+        } else {
+            "Restart"
+        },
+        pending.container_name
+    );
+    app.pending_action = Some(pending);
+}
+
+fn run_docker_action(
+    app: &mut AppState,
+    pending: PendingContainerAction,
+    bg_tx: &mpsc::UnboundedSender<BgMsg>,
+) {
+    let Some(sess) = app.active_session.clone() else {
+        app.status_msg = "Not connected to this server any more; nothing was done.".to_string();
+        return;
+    };
+    let PendingContainerAction {
+        action,
+        container_id,
+        container_name,
+    } = pending;
     let tx = bg_tx.clone();
     let server_id = app.active_server_id.clone();
-    app.status_msg = format!("Running `{}` on {}...", action.as_str(), container.name);
+    app.status_msg = format!("Running `{}` on {}...", action.as_str(), container_name);
     tokio::spawn(async move {
-        match sess.container_action(&container.id, action).await {
+        match sess.container_action(&container_id, action).await {
             Ok(()) => {
                 let _ = tx.send(BgMsg::DockerActionResult(format!(
                     "{} -> {} OK",
-                    container.name,
+                    container_name,
                     action.as_str()
                 )));
                 if let (Some(sid), Ok((_raw, list))) = (server_id, sess.list_containers().await) {
@@ -678,7 +855,7 @@ fn trigger_docker_logs(app: &mut AppState, bg_tx: &mpsc::UnboundedSender<BgMsg>)
     let tx = bg_tx.clone();
     app.status_msg = format!("Fetching logs for {}...", container.name);
     tokio::spawn(async move {
-        match sess.container_logs(&container.id, 60).await {
+        match sess.container_logs(&container.id, CONTAINER_LOG_TAIL).await {
             Ok(logs) => {
                 let _ = tx.send(BgMsg::DockerLogs {
                     container: container.name,
@@ -727,7 +904,14 @@ fn handle_bg_msg(app: &mut AppState, msg: BgMsg, bg_tx: &mpsc::UnboundedSender<B
         BgMsg::StatsUpdated { server_id, raw } => {
             if app.active_server_id.as_deref() == Some(server_id.as_str()) {
                 app.stats_inflight = false;
-                app.last_stats = Some(app.tracker.parse(&raw));
+                if telemetry_unsupported(&raw) {
+                    app.stats_unsupported = true;
+                    app.last_stats = None;
+                    app.status_msg = "Statistics are not available for this server.".to_string();
+                } else {
+                    app.stats_unsupported = false;
+                    app.last_stats = Some(app.tracker.parse(&raw));
+                }
             }
         }
         BgMsg::StatsFailed { server_id, error } => {
@@ -757,8 +941,16 @@ fn handle_bg_msg(app: &mut AppState, msg: BgMsg, bg_tx: &mpsc::UnboundedSender<B
             app.status_msg = message;
         }
         BgMsg::DockerLogs { container, logs } => {
-            app.container_logs = Some((container, logs));
-            app.status_msg = "Viewing container logs (Esc to close logs).".to_string();
+            // Control characters from the container must not reach the local terminal.
+            let clean: String = logs
+                .chars()
+                .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+                .collect();
+            app.container_logs = Some((container, clean.replace('\t', "    ")));
+            app.log_scroll = 0;
+            app.status_msg =
+                "Viewing container logs (Up/Down/PgUp/PgDn/Home/End scroll, Esc closes)."
+                    .to_string();
         }
         BgMsg::UpdateChecked(Ok(Some(ver))) => {
             app.update_banner = Some(format!("Update {ver} available (`glyph update`)"));
@@ -865,7 +1057,9 @@ fn draw_server_list(f: &mut Frame, area: Rect, app: &mut AppState) {
                     Line::from(vec![
                         Span::styled(
                             name.to_string(),
-                            Style::default().fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD),
+                            Style::default()
+                                .fg(TEXT_PRIMARY)
+                                .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(zt_tag, Style::default().fg(GREEN)),
                     ]),
@@ -891,11 +1085,7 @@ fn draw_server_list(f: &mut Frame, area: Rect, app: &mut AppState) {
                 }))
                 .style(Style::default().bg(BG_PANEL)),
         )
-        .highlight_style(
-            Style::default()
-                .bg(Color::Rgb(46, 52, 86))
-                .fg(Color::White),
-        )
+        .highlight_style(Style::default().bg(Color::Rgb(46, 52, 86)).fg(Color::White))
         .highlight_symbol("▸ ");
 
     f.render_stateful_widget(list, area, &mut app.list_state);
@@ -951,29 +1141,39 @@ fn draw_details_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &AppSt
         Line::from(""),
         kv_line("Name", &srv.name),
         kv_line("Endpoint", &endpoint),
-        kv_line("OS", srv.os.as_deref().unwrap_or("Auto-detected on connect")),
+        kv_line(
+            "OS",
+            srv.os.as_deref().unwrap_or("Auto-detected on connect"),
+        ),
         kv_line("Auth Mode", auth_label),
         kv_line("ZeroTier", &zt),
         kv_line("Tags", &tags),
-        kv_line("Startup Cmd", if srv.startup_command.is_empty() { "—" } else { &srv.startup_command }),
+        kv_line(
+            "Startup Cmd",
+            if srv.startup_command.is_empty() {
+                "—"
+            } else {
+                &srv.startup_command
+            },
+        ),
         kv_line("Saved Tunnels", &tunnel_count),
         Line::from(""),
         Line::from(Span::styled(
             "  Actions: [Enter] Open SSH   [s] Telemetry   [d] Docker   [g] Open Desktop GUI",
-            Style::default().fg(BRAND_INDIGO).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(BRAND_INDIGO)
+                .add_modifier(Modifier::BOLD),
         )),
     ];
 
-    let panel = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::default()
-                .title(format!(" Details — {} ", srv.name))
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(BRAND_INDIGO))
-                .style(Style::default().bg(BG_PANEL)),
-        );
+    let panel = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Block::default()
+            .title(format!(" Details — {} ", srv.name))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(BRAND_INDIGO))
+            .style(Style::default().bg(BG_PANEL)),
+    );
     f.render_widget(panel, area);
 }
 
@@ -986,7 +1186,10 @@ fn kv_line<'a>(k: &'a str, v: &'a str) -> Line<'a> {
 
 fn draw_stats_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &AppState) {
     let block = Block::default()
-        .title(format!(" Telemetry — {} ([i] Details, [R] Refresh) ", srv.name))
+        .title(format!(
+            " Telemetry — {} ([i] Details, [R] Refresh) ",
+            srv.name
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(BRAND_INDIGO))
@@ -994,6 +1197,13 @@ fn draw_stats_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &AppStat
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    if app.stats_unsupported {
+        let p = Paragraph::new(format!("\n  {STATS_UNSUPPORTED_MESSAGE}"))
+            .style(Style::default().fg(AMBER))
+            .wrap(Wrap { trim: false });
+        f.render_widget(p, inner);
+        return;
+    }
     let Some(snap) = &app.last_stats else {
         let p = Paragraph::new("\n  Collecting live telemetry over SSH...")
             .style(Style::default().fg(TEXT_MUTED));
@@ -1013,7 +1223,12 @@ fn draw_stats_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &AppStat
 
     let cpu_pct = snap.cpu_pct.clamp(0.0, 100.0).round() as u16;
     let cpu_gauge = Gauge::default()
-        .block(Block::default().title(format!("CPU ({} cores)", snap.cores.len())).borders(Borders::ALL).border_style(Style::default().fg(BORDER_DIM)))
+        .block(
+            Block::default()
+                .title(format!("CPU ({} cores)", snap.cores.len()))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(BORDER_DIM)),
+        )
         .gauge_style(Style::default().fg(BRAND_INDIGO).bg(BG_DARK))
         .percent(cpu_pct)
         .label(format!("{:.1}%", snap.cpu_pct));
@@ -1021,15 +1236,28 @@ fn draw_stats_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &AppStat
 
     let mem_pct = snap.mem_pct.clamp(0.0, 100.0).round() as u16;
     let mem_gauge = Gauge::default()
-        .block(Block::default().title("Memory").borders(Borders::ALL).border_style(Style::default().fg(BORDER_DIM)))
+        .block(
+            Block::default()
+                .title("Memory")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(BORDER_DIM)),
+        )
         .gauge_style(Style::default().fg(GREEN).bg(BG_DARK))
         .percent(mem_pct)
-        .label(format!("{:.0}/{:.0} MB ({:.1}%)", snap.mem.used_mb, snap.mem.total_mb, snap.mem_pct));
+        .label(format!(
+            "{:.0}/{:.0} MB ({:.1}%)",
+            snap.mem.used_mb, snap.mem.total_mb, snap.mem_pct
+        ));
     f.render_widget(mem_gauge, chunks[1]);
 
     let disk_pct = snap.disk_pct.clamp(0.0, 100.0).round() as u16;
     let disk_gauge = Gauge::default()
-        .block(Block::default().title("Root / Disk Usage").borders(Borders::ALL).border_style(Style::default().fg(BORDER_DIM)))
+        .block(
+            Block::default()
+                .title("Root / Disk Usage")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(BORDER_DIM)),
+        )
         .gauge_style(Style::default().fg(AMBER).bg(BG_DARK))
         .percent(disk_pct)
         .label(format!("{:.1}%", snap.disk_pct));
@@ -1064,17 +1292,30 @@ fn draw_stats_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &AppStat
 
 fn draw_containers_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &mut AppState) {
     if let Some((cname, logs)) = &app.container_logs {
-        let p = Paragraph::new(logs.as_str())
+        // Borders take one cell on each side.
+        let width = usize::from(area.width.saturating_sub(2)).max(1);
+        let height = usize::from(area.height.saturating_sub(2)).max(1);
+        let wrapped = wrap_log_lines(logs, width);
+        let (start, end) = log_window(wrapped.len(), height, app.log_scroll);
+        let position = if end == wrapped.len() {
+            "end".to_string()
+        } else {
+            format!("{} more below", wrapped.len() - end)
+        };
+        let p = Paragraph::new(wrapped[start..end].join("\n"))
             .style(Style::default().fg(TEXT_PRIMARY))
-            .wrap(Wrap { trim: false })
             .block(
                 Block::default()
-                    .title(format!(" Container Logs: {cname} (Esc to close) "))
+                    .title(format!(
+                        " Container Logs: {cname} — last {CONTAINER_LOG_TAIL} lines, {position} (Esc to close) "
+                    ))
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(BRAND_INDIGO))
                     .style(Style::default().bg(BG_PANEL)),
             );
+        // Keep the stored offset inside the text so scrolling back down responds at once.
+        app.log_scroll = app.log_scroll.min(wrapped.len().saturating_sub(height));
         f.render_widget(p, area);
         return;
     }
@@ -1114,7 +1355,7 @@ fn draw_containers_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &mu
     .block(
         Block::default()
             .title(format!(
-                " Containers — {} ([n/p] Select, [t] Start, [x] Stop, [r] Restart, [l] Logs) ",
+                " Containers — {} ([n/p] Select, [t] Start, [x] Stop, [r] Restart (y confirms), [l] Logs) ",
                 srv.name
             ))
             .borders(Borders::ALL)
@@ -1127,15 +1368,213 @@ fn draw_containers_pane(f: &mut Frame, area: Rect, srv: &ServerSummary, app: &mu
     f.render_stateful_widget(table, area, &mut app.container_state);
 }
 
+/// Breaks log text into display lines no wider than `width` characters.
+fn wrap_log_lines(logs: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for line in logs.lines() {
+        if line.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        for chunk in chars.chunks(width) {
+            out.push(chunk.iter().collect());
+        }
+    }
+    out
+}
+
+/// The range of display lines to show: the last `height` lines, moved up by `scroll`.
+fn log_window(total: usize, height: usize, scroll: usize) -> (usize, usize) {
+    let max_scroll = total.saturating_sub(height);
+    let end = total - scroll.min(max_scroll);
+    (end.saturating_sub(height), end)
+}
+
 fn draw_footer(f: &mut Frame, area: Rect, app: &AppState) {
     let text = Line::from(vec![
         Span::styled(
             " Enter:SSH  /:Search  s:Stats  d:Docker  g:Desktop GUI  u:Update  q:Quit ",
-            Style::default().fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(" | ", Style::default().fg(BORDER_DIM)),
-        Span::styled(&app.status_msg, Style::default().fg(TEXT_MUTED)),
+        Span::styled(
+            &app.status_msg,
+            if app.pending_action.is_some() {
+                Style::default().fg(AMBER).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(TEXT_MUTED)
+            },
+        ),
     ]);
     let p = Paragraph::new(text).style(Style::default().bg(BG_PANEL));
     f.render_widget(p, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn app_with_container() -> AppState {
+        let mut app = AppState::new(Vec::new());
+        app.pane = RightPane::Containers;
+        app.containers = vec![ContainerSummary {
+            id: "abc123".into(),
+            image: "nginx".into(),
+            name: "web".into(),
+            status: "Up 2 hours".into(),
+            state: "running".into(),
+        }];
+        app.container_state.select(Some(0));
+        app
+    }
+
+    #[test]
+    fn stop_and_restart_wait_for_confirmation() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<BgMsg>();
+        for (code, action) in [
+            (KeyCode::Char('x'), ContainerAction::Stop),
+            (KeyCode::Char('r'), ContainerAction::Restart),
+        ] {
+            let mut app = app_with_container();
+            assert!(matches!(
+                handle_key(&mut app, key(code), &tx),
+                KeyOutcome::Continue
+            ));
+            let pending = app.pending_action.clone().expect("the action must wait");
+            assert_eq!(pending.action, action);
+            assert_eq!(pending.container_id, "abc123");
+            assert!(app.status_msg.contains("Press y to confirm"));
+            assert!(
+                rx.try_recv().is_err(),
+                "nothing may run before confirmation"
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_key_cancels_and_is_swallowed() {
+        let (tx, _rx) = mpsc::unbounded_channel::<BgMsg>();
+        // `q` would normally quit and `x` would arm again: while a confirmation is
+        // pending they only cancel it.
+        for code in [
+            KeyCode::Char('q'),
+            KeyCode::Char('x'),
+            KeyCode::Enter,
+            KeyCode::Esc,
+        ] {
+            let mut app = app_with_container();
+            handle_key(&mut app, key(KeyCode::Char('x')), &tx);
+            assert!(app.pending_action.is_some());
+            assert!(matches!(
+                handle_key(&mut app, key(code), &tx),
+                KeyOutcome::Continue
+            ));
+            assert!(app.pending_action.is_none());
+            assert!(app.status_msg.starts_with("Cancelled"));
+            assert_eq!(app.pane, RightPane::Containers);
+        }
+    }
+
+    #[test]
+    fn confirming_consumes_the_pending_action() {
+        let (tx, _rx) = mpsc::unbounded_channel::<BgMsg>();
+        let mut app = app_with_container();
+        handle_key(&mut app, key(KeyCode::Char('r')), &tx);
+        // No session in this test, so confirming reports that instead of running.
+        handle_key(&mut app, key(KeyCode::Char('y')), &tx);
+        assert!(app.pending_action.is_none());
+        assert!(app.status_msg.contains("Not connected"));
+        // A second `y` is an ordinary key again, not a repeat of the action.
+        handle_key(&mut app, key(KeyCode::Char('y')), &tx);
+        assert!(app.pending_action.is_none());
+    }
+
+    #[test]
+    fn start_needs_no_confirmation_and_selection_change_drops_a_pending_one() {
+        let (tx, _rx) = mpsc::unbounded_channel::<BgMsg>();
+        let mut app = app_with_container();
+        handle_key(&mut app, key(KeyCode::Char('t')), &tx);
+        assert!(app.pending_action.is_none());
+
+        handle_key(&mut app, key(KeyCode::Char('x')), &tx);
+        assert!(app.pending_action.is_some());
+        app.on_server_selection_changed();
+        assert!(app.pending_action.is_none());
+    }
+
+    #[test]
+    fn stop_without_a_selected_container_does_nothing() {
+        let (tx, _rx) = mpsc::unbounded_channel::<BgMsg>();
+        let mut app = AppState::new(Vec::new());
+        app.pane = RightPane::Containers;
+        handle_key(&mut app, key(KeyCode::Char('x')), &tx);
+        assert!(app.pending_action.is_none());
+    }
+
+    #[test]
+    fn log_view_scrolls_from_the_end() {
+        assert_eq!(log_window(100, 10, 0), (90, 100));
+        assert_eq!(log_window(100, 10, 5), (85, 95));
+        // Scrolling past the top stops at the first line.
+        assert_eq!(log_window(100, 10, 1000), (0, 10));
+        // Fewer lines than the view: everything is shown.
+        assert_eq!(log_window(3, 10, 7), (0, 3));
+        assert_eq!(log_window(0, 10, 0), (0, 0));
+
+        assert_eq!(
+            wrap_log_lines("abcdefg\n\nxy", 3),
+            vec!["abc", "def", "g", "", "xy"]
+        );
+        assert_eq!(wrap_log_lines("ab", 0), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn log_keys_scroll_instead_of_changing_the_server() {
+        let (tx, _rx) = mpsc::unbounded_channel::<BgMsg>();
+        let mut app = app_with_container();
+        let logs: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        app.container_logs = Some(("web".into(), logs));
+
+        handle_key(&mut app, key(KeyCode::Up), &tx);
+        assert_eq!(app.log_scroll, 1);
+        handle_key(&mut app, key(KeyCode::PageUp), &tx);
+        assert_eq!(app.log_scroll, 21);
+        handle_key(&mut app, key(KeyCode::Home), &tx);
+        assert_eq!(app.log_scroll, 50);
+        handle_key(&mut app, key(KeyCode::End), &tx);
+        assert_eq!(app.log_scroll, 0);
+        handle_key(&mut app, key(KeyCode::Down), &tx);
+        assert_eq!(app.log_scroll, 0);
+        assert!(app.container_logs.is_some());
+
+        handle_key(&mut app, key(KeyCode::Esc), &tx);
+        assert!(app.container_logs.is_none());
+    }
+
+    #[test]
+    fn unsupported_statistics_are_reported_not_drawn_as_zeros() {
+        let (tx, _rx) = mpsc::unbounded_channel::<BgMsg>();
+        let mut app = AppState::new(Vec::new());
+        app.active_server_id = Some("srv".into());
+        app.stats_inflight = true;
+        handle_bg_msg(
+            &mut app,
+            BgMsg::StatsUpdated {
+                server_id: "srv".into(),
+                raw: String::new(),
+            },
+            &tx,
+        );
+        assert!(app.stats_unsupported);
+        assert!(app.last_stats.is_none());
+        assert!(!app.stats_inflight);
+    }
 }

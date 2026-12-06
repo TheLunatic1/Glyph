@@ -2,20 +2,21 @@ use crate::theme::{
     brand_button, danger_button, danger_ghost_button, dark_card, dark_input, dark_pick_list,
     dark_scrollable, ghost_icon_button, modal_backdrop, modal_card, pill_badge, rgba,
     secondary_button, APP_VERSION, BRAND_300, BRAND_400, BRAND_500, DARK_600, DARK_700, DARK_800,
-    DARK_900, FONT_MONO, FONT_MONO_BOLD, FONT_MONO_MEDIUM, FONT_UI, FONT_UI_BOLD,
-    FONT_UI_SEMIBOLD, GREEN_400, GREEN_500, ORANGE_400, PURPLE_400, RED_400, RED_500, TEXT_DIM,
-    TEXT_LIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400, YELLOW_500,
+    DARK_900, FONT_MONO, FONT_MONO_BOLD, FONT_MONO_MEDIUM, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD,
+    GREEN_400, GREEN_500, ORANGE_400, PURPLE_400, RED_400, RED_500, TEXT_DIM, TEXT_LIGHT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400, YELLOW_500,
 };
 use crate::ui::icons;
 use crate::ui::os_logo::os_logo;
 use crate::ui::update_modal::{format_bytes, format_speed, AppUpdateState, UpdateStage};
+use glyph_core::agent_access::{AgentAccessMode, AgentAccessSettings};
 use glyph_core::mcp_config::{
     build_config_snippet, resolve_mcp_binary_path, scan_mcp_clients, McpClientId, McpClientInfo,
     McpClientStatus, McpConfigFormat,
 };
 use glyph_core::models::{
-    HighlightRule, KnownHostEntry, ServerEntry, ServerSummary, SshKeyAlgorithm, SshKeySummary,
-    SyncBackend,
+    HighlightRule, HostGroup, IdentitySummary, KnownHostEntry, ServerEntry, ServerSummary,
+    SshKeyAlgorithm, SshKeySummary, SyncBackend,
 };
 use glyph_core::ui_prefs::{read_ui_launch_mode, resolve_cli_binary_path, UiLaunchMode};
 use glyph_core::updater::{is_newer_version, select_desktop_update_asset, UpdateInstallKind};
@@ -46,6 +47,46 @@ pub struct DeleteConfirmState {
     pub server_id: String,
     pub server_name: String,
     pub host: String,
+    /// Hosts and groups that reach their targets through this server as a
+    /// jump host, in words; `None` when nothing does.
+    pub dependants: Option<String>,
+}
+
+/// Why an export password cannot be used yet, or `None` when it can.
+pub fn export_password_error(password: &str) -> Option<&'static str> {
+    if password.is_empty() {
+        Some("Enter a password for the backup file.")
+    } else {
+        None
+    }
+}
+
+/// Idle minutes for the app lock: a whole number up to 1440, where 0 means
+/// "never lock on idle". Anything else is an error and is not saved as 15.
+pub fn parse_idle_minutes(text: &str) -> Result<u32, String> {
+    match text.trim().parse::<u32>() {
+        Ok(m) if m <= 1440 => Ok(m),
+        _ => Err(format!(
+            "\"{}\" is not a valid idle time. Enter whole minutes from 0 (off) to 1440.",
+            text.trim()
+        )),
+    }
+}
+
+/// A highlight colour as `#rrggbb`, lower case. An empty box means the default.
+pub fn parse_hex_colour(text: &str) -> Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok("#f87171".to_string());
+    }
+    let digits = t.strip_prefix('#').unwrap_or(t);
+    if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(format!("#{}", digits.to_ascii_lowercase()))
+    } else {
+        Err(format!(
+            "\"{t}\" is not a colour. Use six hex digits, for example #f87171."
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +164,9 @@ pub struct SshKeysModalState {
     pub busy: bool,
     pub error: Option<String>,
     pub status: Option<String>,
+    /// The key whose delete button was clicked, and the question to show for
+    /// it (it names what still uses the key).
+    pub confirm_delete: Option<(String, String)>,
 }
 
 impl Default for SshKeysModalState {
@@ -145,6 +189,7 @@ impl Default for SshKeysModalState {
             busy: false,
             error: None,
             status: None,
+            confirm_delete: None,
         }
     }
 }
@@ -159,6 +204,27 @@ pub struct HostKeyPromptUi {
     pub mismatch_expected: Option<String>,
 }
 
+/// Questions the server asked during login (one-time code, PAM prompt).
+#[derive(Clone)]
+pub struct AuthPromptUi {
+    pub prompt_id: u64,
+    pub name: String,
+    pub instructions: String,
+    /// Prompt text and whether the answer may be shown while typing.
+    pub prompts: Vec<(String, bool)>,
+    pub answers: Vec<String>,
+}
+
+// Answers can be one-time codes or passwords; keep them out of debug output.
+impl fmt::Debug for AuthPromptUi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthPromptUi")
+            .field("prompt_id", &self.prompt_id)
+            .field("prompts", &self.prompts.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectingModalState {
     pub server_id: String,
@@ -170,6 +236,7 @@ pub struct ConnectingModalState {
     pub elapsed_ms: u64,
     pub logs: Vec<String>,
     pub host_key_prompt: Option<HostKeyPromptUi>,
+    pub auth_prompt: Option<AuthPromptUi>,
     pub error: Option<String>,
     pub blink_on: bool,
 }
@@ -201,6 +268,10 @@ pub struct SettingsModalState {
     pub custom_key: String,
     pub mcp_status: Option<String>,
     pub mcp_error: Option<String>,
+    /// What agents may do through the local API; filled in by the app when the
+    /// modal opens.
+    pub agent_access: AgentAccessSettings,
+    pub agent_access_error: Option<String>,
 
     // App Lock & Terminal Highlight Rules (Security tab)
     pub lock_enabled: bool,
@@ -214,8 +285,14 @@ pub struct SettingsModalState {
     pub new_hl_pattern: String,
     pub new_hl_color: String,
     pub hl_error: Option<String>,
+    /// "Disable lock" was clicked and waits for its confirmation.
+    pub confirm_disable_lock: bool,
+    /// The trusted host key whose remove button was clicked.
+    pub confirm_remove_host: crate::ui::confirm::PendingDelete,
+    /// Whether the local API for agents is listening, and why not if it is not.
+    pub api_state: Result<(), String>,
 
-    // Zero-Knowledge E2EE Sync (Sync tab)
+    // Encrypted vault sync (Sync tab)
     pub sync_backend: SyncBackend,
     pub sync_folder_path: String,
     pub sync_webdav_url: String,
@@ -232,6 +309,15 @@ pub struct SettingsModalState {
     pub cli_bin_path: Option<String>,
     pub ui_mode_status: Option<String>,
     pub ui_mode_error: Option<String>,
+
+    // Filled in by the app when the modal opens.
+    /// How the vault key is stored on this machine, in words.
+    pub key_storage_label: String,
+    pub known_hosts_error: Option<String>,
+    pub sync_allow_insecure_http: bool,
+    pub check_updates_on_startup: bool,
+    pub fetch_os_icons: bool,
+    pub network_prefs_error: Option<String>,
 }
 
 impl SettingsModalState {
@@ -257,6 +343,8 @@ impl SettingsModalState {
             custom_key: "mcpServers".to_string(),
             mcp_status: None,
             mcp_error: None,
+            agent_access: AgentAccessSettings::default(),
+            agent_access_error: None,
             lock_enabled: false,
             lock_idle_mins: "15".to_string(),
             lock_new_passcode: String::new(),
@@ -268,6 +356,9 @@ impl SettingsModalState {
             new_hl_pattern: String::new(),
             new_hl_color: "#f87171".to_string(),
             hl_error: None,
+            confirm_disable_lock: false,
+            confirm_remove_host: Default::default(),
+            api_state: Ok(()),
             sync_backend: SyncBackend::None,
             sync_folder_path: String::new(),
             sync_webdav_url: String::new(),
@@ -282,6 +373,12 @@ impl SettingsModalState {
             cli_bin_path: resolve_cli_binary_path().map(|p| p.display().to_string()),
             ui_mode_status: None,
             ui_mode_error: None,
+            key_storage_label: String::new(),
+            known_hosts_error: None,
+            sync_allow_insecure_http: false,
+            check_updates_on_startup: true,
+            fetch_os_icons: true,
+            network_prefs_error: None,
         }
     }
 }
@@ -384,6 +481,55 @@ pub enum ManagerModal {
     Mobile(MobileModalState),
 }
 
+impl ManagerModal {
+    /// Empties every password, passphrase and key typed into the dialog. Run
+    /// when the app locks, so that what was typed does not sit in a dialog
+    /// behind the lock screen. (The text is dropped, not overwritten in
+    /// memory.)
+    pub fn scrub_secrets(&mut self) {
+        match self {
+            Self::Export(st) => {
+                st.password = String::new();
+                st.show_password = false;
+            }
+            Self::Import(st) => {
+                st.password = String::new();
+                st.show_password = false;
+            }
+            Self::SshKeys(st) => {
+                st.gen_passphrase = String::new();
+                st.imp_passphrase = String::new();
+                st.imp_pem = None;
+                st.imp_path = None;
+                st.show_gen_pass = false;
+                st.show_imp_pass = false;
+            }
+            Self::Connecting(st) => st.auth_prompt = None,
+            Self::Settings(st) => {
+                st.lock_new_passcode = String::new();
+                st.lock_confirm_passcode = String::new();
+                st.sync_webdav_pass = String::new();
+                st.sync_passphrase = String::new();
+            }
+            Self::DeleteConfirm(_) | Self::Mobile(_) => {}
+        }
+    }
+
+    /// Escape: drops a pending "are you sure?" row. False when none was open,
+    /// in which case Escape closes the dialog.
+    pub fn cancel_pending_confirm(&mut self) -> bool {
+        match self {
+            Self::SshKeys(st) => st.confirm_delete.take().is_some(),
+            Self::Settings(st) => {
+                let lock = std::mem::take(&mut st.confirm_disable_lock);
+                let host = st.confirm_remove_host.cancel();
+                lock || host
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ModalMsg {
     Close,
@@ -428,19 +574,36 @@ pub enum ModalMsg {
     SshKeyToggleDeploy(String),
     SshKeySelectDeployServer(ServerPickOption),
     SshKeyDeploySubmit,
+    /// First click on a key's delete button: show the question.
+    SshKeyAskDelete(String),
+    /// "Delete" in the question.
     SshKeyDelete(String),
+    /// Cancel in any "are you sure?" row of a dialog.
+    CancelConfirm,
+    /// First click on a trusted host key's remove button.
+    AskRemoveKnownHost(String),
+    /// First click on Disable Lock.
+    AskDisableAppLock,
 
     // Connecting + TOFU
     RespondHostKey(u64, bool),
+    AuthPromptInput(usize, String),
+    /// Prompt id, and whether to send the answers (false cancels the login).
+    RespondAuthPrompt(u64, bool),
     ConnectingRetry,
 
     // Settings
     SelectSettingsTab(SettingsTab),
     SetUiLaunchMode(UiLaunchMode),
+    CheckUpdatesOnStartupToggled(bool),
+    FetchOsIconsToggled(bool),
     LaunchTerminalTuiNow,
     RemoveKnownHost(String),
     RefreshMcpClients,
     AutoInstallMcp(McpClientId),
+    AgentAccessModeChanged(AgentAccessMode),
+    AgentAutoTrustHostKeysToggled(bool),
+    AgentWideRemoteTunnelsToggled(bool),
     ToggleMcpSnippet(McpClientId),
     CopyMcpSnippet(McpClientId),
     ToggleCustomMcp,
@@ -479,6 +642,7 @@ pub enum ModalMsg {
     SyncWebdavUser(String),
     SyncWebdavPass(String),
     SyncPassphrase(String),
+    SyncAllowInsecureHttpToggled(bool),
     SyncSaveConfig,
     SyncRunNow,
 
@@ -491,15 +655,17 @@ pub enum ModalMsg {
 pub fn view<'a>(
     modal: &'a ManagerModal,
     servers: &'a [ServerSummary],
+    groups: &'a [HostGroup],
+    identities: &'a [IdentitySummary],
     ssh_keys: &'a [SshKeySummary],
     known_hosts: &'a [KnownHostEntry],
     updater: &'a AppUpdateState,
 ) -> Element<'a, ModalMsg> {
     let dialog: Element<'a, ModalMsg> = match modal {
         ManagerModal::DeleteConfirm(st) => view_delete(st),
-        ManagerModal::Export(st) => view_export(st, servers),
+        ManagerModal::Export(st) => view_export(st, servers, groups, identities),
         ManagerModal::Import(st) => view_import(st),
-        ManagerModal::SshKeys(st) => view_ssh_keys(st, servers, ssh_keys),
+        ManagerModal::SshKeys(st) => view_ssh_keys(st, servers, groups, identities, ssh_keys),
         ManagerModal::Connecting(st) => view_connecting(st),
         ManagerModal::Settings(st) => view_settings(st, known_hosts, updater),
         ManagerModal::Mobile(st) => view_mobile(st),
@@ -566,6 +732,16 @@ fn view_delete<'a>(st: &'a DeleteConfirmState) -> Element<'a, ModalMsg> {
     ))
     .size(13)
     .color(TEXT_LIGHT);
+    let mut body = column![body].spacing(10);
+    if let Some(deps) = &st.dependants {
+        body = body.push(
+            text(format!(
+                "{deps} connect through this server as a jump host. They will lose that setting and connect directly afterwards, which may not work."
+            ))
+            .size(12)
+            .color(YELLOW_400),
+        );
+    }
 
     let actions = row![
         space().width(Length::Fill),
@@ -576,7 +752,10 @@ fn view_delete<'a>(st: &'a DeleteConfirmState) -> Element<'a, ModalMsg> {
         button(
             row![
                 icons::trash(14.0, Color::WHITE),
-                text("Delete Server").size(13).font(FONT_UI_SEMIBOLD).color(Color::WHITE),
+                text("Delete Server")
+                    .size(13)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(Color::WHITE),
             ]
             .spacing(6)
             .align_y(alignment::Vertical::Center)
@@ -594,7 +773,12 @@ fn view_delete<'a>(st: &'a DeleteConfirmState) -> Element<'a, ModalMsg> {
         .into()
 }
 
-fn view_export<'a>(st: &'a ExportModalState, servers: &'a [ServerSummary]) -> Element<'a, ModalMsg> {
+fn view_export<'a>(
+    st: &'a ExportModalState,
+    servers: &'a [ServerSummary],
+    groups: &'a [HostGroup],
+    identities: &'a [IdentitySummary],
+) -> Element<'a, ModalMsg> {
     let header = row![
         container(icons::download(18.0, BRAND_400))
             .padding(9)
@@ -609,7 +793,7 @@ fn view_export<'a>(st: &'a ExportModalState, servers: &'a [ServerSummary]) -> El
                 ..Default::default()
             }),
         column![
-            text("Export Encrypted Backup (.glyph)")
+            text("Export Servers (.glyph)")
                 .size(17)
                 .font(FONT_UI_BOLD)
                 .color(TEXT_PRIMARY),
@@ -661,7 +845,11 @@ fn view_export<'a>(st: &'a ExportModalState, servers: &'a [ServerSummary]) -> El
             let checked = st.selected_ids.contains(&s.id);
             let sid = s.id.clone();
             let title = if s.name.is_empty() { &s.host } else { &s.name };
-            let label = format!("{}  ({}@{}:{})", title, s.username, s.host, s.port);
+            let label = format!(
+                "{}  ({})",
+                title,
+                crate::ui::inherit::endpoint_label(s, groups, identities)
+            );
             list_col = list_col.push(
                 container(
                     checkbox(checked)
@@ -717,12 +905,15 @@ fn view_export<'a>(st: &'a ExportModalState, servers: &'a [ServerSummary]) -> El
             .font(FONT_MONO_BOLD)
             .color(TEXT_LIGHT),
         row![
-            text_input("Enter strong passphrase to lock .glyph file...", &st.password)
-                .secure(!st.show_password)
-                .size(13)
-                .padding([9, 12])
-                .style(dark_input)
-                .on_input(ModalMsg::ExportPasswordChanged),
+            text_input(
+                "Enter strong passphrase to lock .glyph file...",
+                &st.password
+            )
+            .secure(!st.show_password)
+            .size(13)
+            .padding([9, 12])
+            .style(dark_input)
+            .on_input(ModalMsg::ExportPasswordChanged),
             button(if st.show_password {
                 icons::eye_off(16.0, TEXT_SECONDARY)
             } else {
@@ -734,9 +925,13 @@ fn view_export<'a>(st: &'a ExportModalState, servers: &'a [ServerSummary]) -> El
         ]
         .spacing(8)
         .align_y(alignment::Vertical::Center),
+        text("There is no way to recover the backup if this password is lost.")
+            .size(11)
+            .color(TEXT_MUTED),
     ]
     .spacing(6);
 
+    let pw_problem = export_password_error(&st.password);
     let mut content = column![header, sel_bar, list_scroll, pw_section].spacing(14);
     if let Some(err) = &st.error {
         content = content.push(error_banner(err));
@@ -745,14 +940,18 @@ fn view_export<'a>(st: &'a ExportModalState, servers: &'a [ServerSummary]) -> El
         content = content.push(success_banner(ok));
     }
 
-    let can_export = !st.busy && !st.selected_ids.is_empty() && !st.password.is_empty();
+    let can_export = !st.busy && !st.selected_ids.is_empty() && pw_problem.is_none();
     let export_btn = button(
         row![
             icons::download(14.0, Color::WHITE),
-            text(if st.busy { "Exporting..." } else { "Export (.glyph)" })
-                .size(13)
-                .font(FONT_MONO_BOLD)
-                .color(Color::WHITE),
+            text(if st.busy {
+                "Exporting..."
+            } else {
+                "Export (.glyph)"
+            })
+            .size(13)
+            .font(FONT_MONO_BOLD)
+            .color(Color::WHITE),
         ]
         .spacing(6)
         .align_y(alignment::Vertical::Center),
@@ -799,7 +998,7 @@ fn view_import<'a>(st: &'a ImportModalState) -> Element<'a, ModalMsg> {
                 ..Default::default()
             }),
         column![
-            text("Import Encrypted Backup (.glyph)")
+            text("Import Servers (.glyph)")
                 .size(17)
                 .font(FONT_UI_BOLD)
                 .color(TEXT_PRIMARY),
@@ -829,11 +1028,11 @@ fn view_import<'a>(st: &'a ImportModalState) -> Element<'a, ModalMsg> {
                 .unwrap_or_else(|| "No .glyph file chosen".to_string());
 
             let file_picker = row![
-                container(
-                    text(file_label)
-                        .size(12)
-                        .color(if st.file_path.is_some() { TEXT_PRIMARY } else { TEXT_MUTED })
-                )
+                container(text(file_label).size(12).color(if st.file_path.is_some() {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_MUTED
+                }))
                 .width(Length::Fill)
                 .padding([9, 12])
                 .style(dark_card),
@@ -865,7 +1064,12 @@ fn view_import<'a>(st: &'a ImportModalState) -> Element<'a, ModalMsg> {
             .spacing(8);
 
             content = content
-                .push(text("Backup File").size(12).font(FONT_MONO_BOLD).color(TEXT_LIGHT))
+                .push(
+                    text("Backup File")
+                        .size(12)
+                        .font(FONT_MONO_BOLD)
+                        .color(TEXT_LIGHT),
+                )
                 .push(file_picker)
                 .push(
                     text("Master Decryption Password")
@@ -875,12 +1079,18 @@ fn view_import<'a>(st: &'a ImportModalState) -> Element<'a, ModalMsg> {
                 )
                 .push(pw_row);
 
-            if let Some(err) = &st.error {
+            if st.busy {
+                // Progress, not a failure: it does not go in the red box.
+                content = content.push(
+                    text("Decrypting the backup. This takes a few seconds.")
+                        .size(12)
+                        .color(TEXT_SECONDARY),
+                );
+            } else if let Some(err) = &st.error {
                 content = content.push(error_banner(err));
             }
 
-            let can_decrypt =
-                !st.busy && st.encrypted_content.is_some() && !st.password.is_empty();
+            let can_decrypt = !st.busy && st.encrypted_content.is_some() && !st.password.is_empty();
             let next_btn = button(
                 text(if st.busy {
                     "Decrypting..."
@@ -937,7 +1147,11 @@ fn view_import<'a>(st: &'a ImportModalState) -> Element<'a, ModalMsg> {
             let mut list_col = column![].spacing(6);
             for (idx, srv) in list.iter().enumerate() {
                 let checked = st.selected_indices.contains(&idx);
-                let title = if srv.name.is_empty() { &srv.host } else { &srv.name };
+                let title = if srv.name.is_empty() {
+                    &srv.host
+                } else {
+                    &srv.name
+                };
                 let label = format!("{}  ({}@{}:{})", title, srv.username, srv.host, srv.port);
                 list_col = list_col.push(
                     container(
@@ -1035,6 +1249,8 @@ fn view_import<'a>(st: &'a ImportModalState) -> Element<'a, ModalMsg> {
 fn view_ssh_keys<'a>(
     st: &'a SshKeysModalState,
     servers: &'a [ServerSummary],
+    groups: &'a [HostGroup],
+    identities: &'a [IdentitySummary],
     ssh_keys: &'a [SshKeySummary],
 ) -> Element<'a, ModalMsg> {
     let header = row![
@@ -1064,7 +1280,10 @@ fn view_ssh_keys<'a>(
         button(
             row![
                 icons::plus(13.0, Color::WHITE),
-                text("Generate Key").size(12).font(FONT_UI_SEMIBOLD).color(Color::WHITE),
+                text("Generate Key")
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(Color::WHITE),
             ]
             .spacing(5)
             .align_y(alignment::Vertical::Center)
@@ -1136,14 +1355,18 @@ fn view_ssh_keys<'a>(
                     .style(secondary_button)
                     .on_press(ModalMsg::SshKeyGenToggleShowPass),
                     button(
-                        text("Generate & Save")
-                            .size(12)
-                            .font(FONT_MONO_BOLD)
-                            .color(Color::WHITE)
+                        text(if st.busy {
+                            "Generating..."
+                        } else {
+                            "Generate & Save"
+                        })
+                        .size(12)
+                        .font(FONT_MONO_BOLD)
+                        .color(Color::WHITE)
                     )
                     .padding([8, 14])
                     .style(brand_button)
-                    .on_press(ModalMsg::SshKeyGenSubmit),
+                    .on_press_maybe((!st.busy).then_some(ModalMsg::SshKeyGenSubmit)),
                 ]
                 .spacing(8)
                 .align_y(alignment::Vertical::Center),
@@ -1206,14 +1429,18 @@ fn view_ssh_keys<'a>(
                     .style(secondary_button)
                     .on_press(ModalMsg::SshKeyImpToggleShowPass),
                     button(
-                        text("Import Key")
-                            .size(12)
-                            .font(FONT_MONO_BOLD)
-                            .color(Color::WHITE)
+                        text(if st.busy {
+                            "Importing..."
+                        } else {
+                            "Import Key"
+                        })
+                        .size(12)
+                        .font(FONT_MONO_BOLD)
+                        .color(Color::WHITE)
                     )
                     .padding([8, 14])
                     .style(brand_button)
-                    .on_press(ModalMsg::SshKeyImpSubmit),
+                    .on_press_maybe((!st.busy).then_some(ModalMsg::SshKeyImpSubmit)),
                 ]
                 .spacing(8)
                 .align_y(alignment::Vertical::Center),
@@ -1237,11 +1464,9 @@ fn view_ssh_keys<'a>(
         .map(|s| ServerPickOption {
             id: s.id.clone(),
             label: format!(
-                "{} ({}@{}:{})",
+                "{} ({})",
                 if s.name.is_empty() { &s.host } else { &s.name },
-                s.username,
-                s.host,
-                s.port
+                crate::ui::inherit::endpoint_label(s, groups, identities)
             ),
         })
         .collect();
@@ -1255,9 +1480,11 @@ fn view_ssh_keys<'a>(
                     text("No SSH keys stored in your encrypted vault yet.")
                         .size(13)
                         .color(TEXT_SECONDARY),
-                    text("Click \"+ Generate Key\" to create an Ed25519 / RSA-4096 / ECDSA keypair.")
-                        .size(11)
-                        .color(TEXT_MUTED),
+                    text(
+                        "Click \"+ Generate Key\" to create an Ed25519 / RSA-4096 / ECDSA keypair."
+                    )
+                    .size(11)
+                    .color(TEXT_MUTED),
                 ]
                 .spacing(6)
                 .align_x(alignment::Horizontal::Center),
@@ -1277,7 +1504,10 @@ fn view_ssh_keys<'a>(
 
             let mut card_col = column![
                 row![
-                    text(&k.name).size(14).font(FONT_MONO_BOLD).color(TEXT_PRIMARY),
+                    text(&k.name)
+                        .size(14)
+                        .font(FONT_MONO_BOLD)
+                        .color(TEXT_PRIMARY),
                     container(
                         text(&k.algorithm)
                             .size(10)
@@ -1285,7 +1515,11 @@ fn view_ssh_keys<'a>(
                             .color(BRAND_300)
                     )
                     .padding([2, 8])
-                    .style(pill_badge(rgba(BRAND_500, 0.14), rgba(BRAND_500, 0.35), BRAND_300)),
+                    .style(pill_badge(
+                        rgba(BRAND_500, 0.14),
+                        rgba(BRAND_500, 0.35),
+                        BRAND_300
+                    )),
                     if k.has_passphrase {
                         Element::from(
                             container(text("LOCKED").size(10).color(YELLOW_400))
@@ -1307,9 +1541,17 @@ fn view_ssh_keys<'a>(
                             } else {
                                 icons::copy(13.0, TEXT_LIGHT)
                             },
-                            text(if copied { "Copied PubKey" } else { "Copy Public Key" })
-                                .size(11)
-                                .color(if copied { GREEN_400 } else { TEXT_LIGHT }),
+                            text(if copied {
+                                "Copied PubKey"
+                            } else {
+                                "Copy Public Key"
+                            })
+                            .size(11)
+                            .color(if copied {
+                                GREEN_400
+                            } else {
+                                TEXT_LIGHT
+                            }),
                         ]
                         .spacing(5)
                         .align_y(alignment::Vertical::Center),
@@ -1328,10 +1570,13 @@ fn view_ssh_keys<'a>(
                     .padding([5, 10])
                     .style(secondary_button)
                     .on_press(ModalMsg::SshKeyToggleDeploy(kid_deploy)),
-                    button(icons::trash(14.0, RED_400))
-                        .padding(6)
-                        .style(danger_ghost_button)
-                        .on_press(ModalMsg::SshKeyDelete(kid_del)),
+                    crate::ui::hint::tip(
+                        button(icons::trash(14.0, RED_400))
+                            .padding(6)
+                            .style(danger_ghost_button)
+                            .on_press(ModalMsg::SshKeyAskDelete(kid_del)),
+                        "Delete this key from the vault",
+                    ),
                 ]
                 .spacing(8)
                 .align_y(alignment::Vertical::Center),
@@ -1341,6 +1586,15 @@ fn view_ssh_keys<'a>(
                     .color(TEXT_MUTED),
             ]
             .spacing(6);
+
+            if let Some((_, question)) = st.confirm_delete.as_ref().filter(|(id, _)| id == &k.id) {
+                card_col = card_col.push(crate::ui::confirm::confirm_row(
+                    question.as_str(),
+                    "Delete key",
+                    ModalMsg::SshKeyDelete(k.id.clone()),
+                    ModalMsg::CancelConfirm,
+                ));
+            }
 
             if deploying_this {
                 let selected_srv = st
@@ -1422,14 +1676,26 @@ fn view_ssh_keys<'a>(
 
 fn view_connecting<'a>(st: &'a ConnectingModalState) -> Element<'a, ModalMsg> {
     let badge = if st.error.is_some() {
+        container(text("FAILED").size(11).font(FONT_MONO_BOLD).color(RED_400))
+            .padding([3, 10])
+            .style(pill_badge(
+                rgba(RED_500, 0.16),
+                rgba(RED_500, 0.35),
+                RED_400,
+            ))
+    } else if st.auth_prompt.is_some() {
         container(
-            text("FAILED")
+            text("VERIFICATION")
                 .size(11)
                 .font(FONT_MONO_BOLD)
-                .color(RED_400),
+                .color(YELLOW_400),
         )
         .padding([3, 10])
-        .style(pill_badge(rgba(RED_500, 0.16), rgba(RED_500, 0.35), RED_400))
+        .style(pill_badge(
+            rgba(YELLOW_500, 0.16),
+            rgba(YELLOW_500, 0.35),
+            YELLOW_400,
+        ))
     } else if st.host_key_prompt.is_some() {
         container(
             text("VERIFY HOST")
@@ -1451,7 +1717,11 @@ fn view_connecting<'a>(st: &'a ConnectingModalState) -> Element<'a, ModalMsg> {
                 .color(BRAND_300),
         )
         .padding([3, 10])
-        .style(pill_badge(rgba(BRAND_500, 0.16), rgba(BRAND_500, 0.35), BRAND_300))
+        .style(pill_badge(
+            rgba(BRAND_500, 0.16),
+            rgba(BRAND_500, 0.35),
+            BRAND_300,
+        ))
     };
 
     let header = row![
@@ -1488,23 +1758,21 @@ fn view_connecting<'a>(st: &'a ConnectingModalState) -> Element<'a, ModalMsg> {
     let mut log_col = column![].spacing(4);
     for (idx, line) in st.logs.iter().enumerate() {
         let is_last = idx + 1 == st.logs.len();
-        let line_txt = if is_last && st.error.is_none() && st.host_key_prompt.is_none() && st.blink_on {
+        let waiting_for_user = st.host_key_prompt.is_some() || st.auth_prompt.is_some();
+        let line_txt = if is_last && st.error.is_none() && !waiting_for_user && st.blink_on {
             format!("❯ {line} █")
         } else {
             format!("❯ {line}")
         };
-        log_col = log_col.push(
-            text(line_txt)
-                .size(12)
-                .font(FONT_MONO)
-                .color(if is_last && st.error.is_some() {
-                    RED_400
-                } else if is_last {
-                    TEXT_PRIMARY
-                } else {
-                    TEXT_SECONDARY
-                }),
-        );
+        log_col = log_col.push(text(line_txt).size(12).font(FONT_MONO).color(
+            if is_last && st.error.is_some() {
+                RED_400
+            } else if is_last {
+                TEXT_PRIMARY
+            } else {
+                TEXT_SECONDARY
+            },
+        ));
     }
 
     let log_box = container(
@@ -1618,28 +1886,94 @@ fn view_connecting<'a>(st: &'a ConnectingModalState) -> Element<'a, ModalMsg> {
         content = content.push(prompt_box);
     }
 
+    if let Some(prompt) = &st.auth_prompt {
+        let pid = prompt.prompt_id;
+        let title = if prompt.name.trim().is_empty() {
+            "The server asks for additional verification"
+        } else {
+            prompt.name.trim()
+        };
+        let mut prompt_col = column![row![
+            icons::shield_check(18.0, ORANGE_400),
+            text(title).size(13).font(FONT_MONO_BOLD).color(ORANGE_400),
+        ]
+        .spacing(8)
+        .align_y(alignment::Vertical::Center),]
+        .spacing(6);
+        if !prompt.instructions.trim().is_empty() {
+            prompt_col =
+                prompt_col.push(text(prompt.instructions.trim()).size(12).color(TEXT_LIGHT));
+        }
+        for (idx, (label, echo)) in prompt.prompts.iter().enumerate() {
+            let value = prompt.answers.get(idx).map(String::as_str).unwrap_or("");
+            prompt_col = prompt_col
+                .push(text(label.trim()).size(12).color(TEXT_LIGHT))
+                .push(
+                    text_input("", value)
+                        .secure(!*echo)
+                        .on_input(move |v| ModalMsg::AuthPromptInput(idx, v))
+                        .on_submit(ModalMsg::RespondAuthPrompt(pid, true))
+                        .padding([8, 10])
+                        .size(13)
+                        .style(dark_input),
+                );
+        }
+        prompt_col = prompt_col.push(
+            row![
+                space().width(Length::Fill),
+                button(text("Cancel login").size(12).color(TEXT_LIGHT))
+                    .padding([8, 14])
+                    .style(secondary_button)
+                    .on_press(ModalMsg::RespondAuthPrompt(pid, false)),
+                button(
+                    text("Continue")
+                        .size(12)
+                        .font(FONT_MONO_BOLD)
+                        .color(Color::WHITE),
+                )
+                .padding([8, 14])
+                .style(brand_button)
+                .on_press(ModalMsg::RespondAuthPrompt(pid, true)),
+            ]
+            .spacing(8),
+        );
+        content = content.push(
+            container(prompt_col)
+                .width(Length::Fill)
+                .padding(14)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(rgba(ORANGE_400, 0.08))),
+                    border: Border {
+                        color: rgba(ORANGE_400, 0.4),
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    snap: true,
+                    ..Default::default()
+                }),
+        );
+    }
+
     if let Some(err) = &st.error {
-        content = content
-            .push(error_banner(err))
-            .push(
-                row![
-                    space().width(Length::Fill),
-                    button(text("Close").size(13).color(TEXT_LIGHT))
-                        .padding([8, 16])
-                        .style(secondary_button)
-                        .on_press(ModalMsg::Close),
-                    button(
-                        text("Retry Connection")
-                            .size(13)
-                            .font(FONT_MONO_BOLD)
-                            .color(Color::WHITE)
-                    )
+        content = content.push(error_banner(err)).push(
+            row![
+                space().width(Length::Fill),
+                button(text("Close").size(13).color(TEXT_LIGHT))
                     .padding([8, 16])
-                    .style(brand_button)
-                    .on_press(ModalMsg::ConnectingRetry),
-                ]
-                .spacing(10),
-            );
+                    .style(secondary_button)
+                    .on_press(ModalMsg::Close),
+                button(
+                    text("Retry Connection")
+                        .size(13)
+                        .font(FONT_MONO_BOLD)
+                        .color(Color::WHITE)
+                )
+                .padding([8, 16])
+                .style(brand_button)
+                .on_press(ModalMsg::ConnectingRetry),
+            ]
+            .spacing(10),
+        );
     }
 
     container(content)
@@ -1672,7 +2006,7 @@ fn view_settings<'a>(
                 .size(18)
                 .font(FONT_UI_BOLD)
                 .color(TEXT_PRIMARY),
-            text(format!("Glyph v{APP_VERSION} · Pure Rust Edition"))
+            text(format!("Glyph v{APP_VERSION}"))
                 .size(11)
                 .color(TEXT_SECONDARY),
         ]
@@ -1787,10 +2121,14 @@ fn view_settings<'a>(
 
     let split = row![
         sidebar,
-        container(scrollable(right_pane).height(Length::Fill).style(dark_scrollable))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding([0, 4]),
+        container(
+            scrollable(right_pane)
+                .height(Length::Fill)
+                .style(dark_scrollable)
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([0, 4]),
     ]
     .spacing(16)
     .height(Length::Fixed(470.0));
@@ -1800,10 +2138,15 @@ fn view_settings<'a>(
         split,
         row![
             space().width(Length::Fill),
-            button(text("Done").size(13).font(FONT_UI_SEMIBOLD).color(Color::WHITE))
-                .padding([8, 20])
-                .style(brand_button)
-                .on_press(ModalMsg::Close),
+            button(
+                text("Done")
+                    .size(13)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(Color::WHITE)
+            )
+            .padding([8, 20])
+            .style(brand_button)
+            .on_press(ModalMsg::Close),
         ],
     ]
     .spacing(14);
@@ -1816,80 +2159,84 @@ fn view_settings<'a>(
 }
 
 fn view_settings_interface<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
-    let mode_card = |mode: UiLaunchMode, title: &'static str, desc: &'static str| -> Element<'a, ModalMsg> {
-        let selected = st.ui_launch_mode == mode;
-        let badge_txt = if selected { "Active Default" } else { "Select" };
-        let badge_col = if selected { GREEN_400 } else { TEXT_LIGHT };
-        let badge_bg = if selected {
-            rgba(GREEN_500, 0.16)
-        } else {
-            rgba(DARK_600, 0.45)
-        };
+    let mode_card =
+        |mode: UiLaunchMode, title: &'static str, desc: &'static str| -> Element<'a, ModalMsg> {
+            let selected = st.ui_launch_mode == mode;
+            let badge_txt = if selected { "Active Default" } else { "Select" };
+            let badge_col = if selected { GREEN_400 } else { TEXT_LIGHT };
+            let badge_bg = if selected {
+                rgba(GREEN_500, 0.16)
+            } else {
+                rgba(DARK_600, 0.45)
+            };
 
-        button(
-            column![
-                row![
-                    if mode == UiLaunchMode::DesktopGui {
-                        icons::monitor(16.0, BRAND_400)
-                    } else {
-                        icons::terminal(16.0, BRAND_400)
-                    },
-                    text(title)
-                        .size(14)
-                        .font(FONT_UI_BOLD)
-                        .color(TEXT_PRIMARY),
-                    space().width(Length::Fill),
-                    container(
-                        text(badge_txt)
-                            .size(10)
-                            .font(FONT_MONO_BOLD)
-                            .color(badge_col),
-                    )
-                    .padding([3, 8])
-                    .style(pill_badge(badge_bg, rgba(badge_col, 0.35), badge_col)),
+            button(
+                column![
+                    row![
+                        if mode == UiLaunchMode::DesktopGui {
+                            icons::monitor(16.0, BRAND_400)
+                        } else {
+                            icons::terminal(16.0, BRAND_400)
+                        },
+                        text(title).size(14).font(FONT_UI_BOLD).color(TEXT_PRIMARY),
+                        space().width(Length::Fill),
+                        container(
+                            text(badge_txt)
+                                .size(10)
+                                .font(FONT_MONO_BOLD)
+                                .color(badge_col),
+                        )
+                        .padding([3, 8])
+                        .style(pill_badge(
+                            badge_bg,
+                            rgba(badge_col, 0.35),
+                            badge_col
+                        )),
+                    ]
+                    .spacing(8)
+                    .align_y(alignment::Vertical::Center),
+                    text(desc).size(11).color(TEXT_SECONDARY),
                 ]
-                .spacing(8)
-                .align_y(alignment::Vertical::Center),
-                text(desc).size(11).color(TEXT_SECONDARY),
-            ]
-            .spacing(6),
-        )
-        .width(Length::Fill)
-        .padding(14)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered);
-            button::Style {
-                background: Some(Background::Color(if selected {
-                    rgba(BRAND_500, 0.12)
-                } else if hovered {
-                    DARK_700
-                } else {
-                    DARK_800
-                })),
-                border: Border {
-                    color: if selected {
-                        BRAND_400
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding(14)
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered);
+                button::Style {
+                    background: Some(Background::Color(if selected {
+                        rgba(BRAND_500, 0.12)
                     } else if hovered {
-                        DARK_600
-                    } else {
                         DARK_700
+                    } else {
+                        DARK_800
+                    })),
+                    border: Border {
+                        color: if selected {
+                            BRAND_400
+                        } else if hovered {
+                            DARK_600
+                        } else {
+                            DARK_700
+                        },
+                        width: if selected { 1.5 } else { 1.0 },
+                        radius: 10.0.into(),
                     },
-                    width: if selected { 1.5 } else { 1.0 },
-                    radius: 10.0.into(),
-                },
-                snap: true,
-                ..Default::default()
-            }
-        })
-        .on_press(ModalMsg::SetUiLaunchMode(mode))
-        .into()
-    };
+                    snap: true,
+                    ..Default::default()
+                }
+            })
+            .on_press(ModalMsg::SetUiLaunchMode(mode))
+            .into()
+        };
 
     let cli_info = st
         .cli_bin_path
         .as_deref()
         .map(|p| format!("CLI / TUI Binary: {p}"))
-        .unwrap_or_else(|| "CLI / TUI Binary: glyph-cli (not detected next to Desktop binary)".to_string());
+        .unwrap_or_else(|| {
+            "CLI / TUI Binary: glyph-cli (not detected next to Desktop binary)".to_string()
+        });
 
     let mut col = column![
         column![
@@ -1950,9 +2297,44 @@ fn view_settings_interface<'a>(st: &'a SettingsModalState) -> Element<'a, ModalM
         .width(Length::Fill)
         .padding(14)
         .style(dark_card),
+        container(
+            column![
+                text("Network requests Glyph makes by itself")
+                    .size(13)
+                    .font(FONT_UI_BOLD)
+                    .color(TEXT_PRIMARY),
+                row![
+                    checkbox(st.check_updates_on_startup)
+                        .on_toggle(ModalMsg::CheckUpdatesOnStartupToggled),
+                    text("Check GitHub for a new Glyph version when the app starts (api.github.com)")
+                        .size(11)
+                        .color(TEXT_LIGHT),
+                ]
+                .spacing(8)
+                .align_y(alignment::Vertical::Center),
+                row![
+                    checkbox(st.fetch_os_icons).on_toggle(ModalMsg::FetchOsIconsToggled),
+                    text("Download operating system icons for server cards (cdn.jsdelivr.net sees which systems your servers run)")
+                        .size(11)
+                        .color(TEXT_LIGHT),
+                ]
+                .spacing(8)
+                .align_y(alignment::Vertical::Center),
+                text("Checking for updates by hand in Settings > Updates still works when the first box is off.")
+                    .size(10)
+                    .color(TEXT_MUTED),
+            ]
+            .spacing(8),
+        )
+        .width(Length::Fill)
+        .padding(14)
+        .style(dark_card),
     ]
     .spacing(10);
 
+    if let Some(err) = &st.network_prefs_error {
+        col = col.push(error_banner(err));
+    }
     if let Some(msg) = &st.ui_mode_status {
         col = col.push(success_banner(msg));
     }
@@ -1964,6 +2346,14 @@ fn view_settings_interface<'a>(st: &'a SettingsModalState) -> Element<'a, ModalM
 }
 
 fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
+    // A listener that failed to start outranks the access mode: nothing can
+    // reach the API then, whatever the mode says.
+    let (api_badge_lbl, api_badge_col) = match (&st.api_state, st.agent_access.mode) {
+        (Err(_), _) => ("Local API not running", RED_400),
+        (Ok(()), AgentAccessMode::Off) => ("Agent access off", RED_400),
+        (Ok(()), AgentAccessMode::ReadOnly) => ("Agent access: read-only", GREEN_400),
+        (Ok(()), AgentAccessMode::Full) => ("Agent access: full", ORANGE_400),
+    };
     let mut col = column![
         row![
             column![
@@ -1971,7 +2361,7 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
                     .size(15)
                     .font(FONT_UI_BOLD)
                     .color(TEXT_PRIMARY),
-                text("Allow Antigravity, Claude, Cursor, or VS Code to operate your connected servers securely.")
+                text("Let an AI agent in Antigravity, Claude, Cursor, or VS Code work on your saved servers.")
                     .size(11)
                     .color(TEXT_SECONDARY),
             ]
@@ -1993,10 +2383,13 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
         container(
             column![
                 row![
-                    container(text("Local API Active").size(10).font(FONT_UI_BOLD).color(GREEN_400))
+                    container(text(api_badge_lbl).size(10).font(FONT_UI_BOLD).color(api_badge_col))
                         .padding([2, 8])
-                        .style(pill_badge(rgba(GREEN_500, 0.14), rgba(GREEN_500, 0.35), GREEN_400)),
-                    text(format!("127.0.0.1:{}", st.api_port))
+                        .style(pill_badge(rgba(api_badge_col, 0.14), rgba(api_badge_col, 0.35), api_badge_col)),
+                    text(match &st.api_state {
+                        Ok(()) => format!("127.0.0.1:{}", st.api_port),
+                        Err(e) => format!("127.0.0.1:{} did not start: {e}", st.api_port),
+                    })
                         .size(12)
                         .font(FONT_MONO_MEDIUM)
                         .color(TEXT_LIGHT),
@@ -2019,6 +2412,72 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
         .style(dark_card),
     ]
     .spacing(10);
+
+    let access_note = match st.agent_access.mode {
+        AgentAccessMode::Off => "Every agent request is refused.",
+        AgentAccessMode::ReadOnly => {
+            "Agents can list servers, read files and logs, and fetch statistics. They cannot run commands or change anything."
+        }
+        AgentAccessMode::Full => {
+            "Agents can run any shell command on every saved server with its saved login, and write or delete files. Text an agent reads on a server can steer what it does next."
+        }
+    };
+    let mut access_col = column![
+        row![
+            text("Agent access")
+                .size(12)
+                .font(FONT_UI_BOLD)
+                .color(TEXT_PRIMARY),
+            space().width(Length::Fill),
+            pick_list(
+                AgentAccessMode::ALL,
+                Some(st.agent_access.mode),
+                ModalMsg::AgentAccessModeChanged,
+            )
+            .padding([6, 10])
+            .text_size(12)
+            .style(dark_pick_list),
+        ]
+        .spacing(8)
+        .align_y(alignment::Vertical::Center),
+        text(access_note).size(11).color(TEXT_SECONDARY),
+    ]
+    .spacing(8);
+    if st.agent_access.mode != AgentAccessMode::Off {
+        access_col = access_col.push(
+            row![
+                checkbox(st.agent_access.auto_trust_new_host_keys)
+                    .on_toggle(ModalMsg::AgentAutoTrustHostKeysToggled),
+                text("Let agents accept the host key of a server Glyph has never connected to")
+                    .size(11)
+                    .color(TEXT_LIGHT),
+            ]
+            .spacing(8)
+            .align_y(alignment::Vertical::Center),
+        );
+    }
+    if st.agent_access.mode == AgentAccessMode::Full {
+        access_col = access_col.push(
+            row![
+                checkbox(st.agent_access.allow_non_loopback_remote_tunnels)
+                    .on_toggle(ModalMsg::AgentWideRemoteTunnelsToggled),
+                text("Let agents start reverse tunnels beyond 127.0.0.1 (exposes this computer's network to the server)")
+                    .size(11)
+                    .color(TEXT_LIGHT),
+            ]
+            .spacing(8)
+            .align_y(alignment::Vertical::Center),
+        );
+    }
+    col = col.push(
+        container(access_col)
+            .width(Length::Fill)
+            .padding(12)
+            .style(dark_card),
+    );
+    if let Some(err) = &st.agent_access_error {
+        col = col.push(error_banner(err));
+    }
 
     if let Some(msg) = &st.mcp_status {
         col = col.push(success_banner(msg));
@@ -2214,23 +2673,30 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
                     .on_press(ModalMsg::BrowseCustomMcpPath),
             ]
             .spacing(8),
-            pick_list(formats, Some(st.custom_format), ModalMsg::CustomMcpFormatChanged)
-                .padding([8, 12])
-                .text_size(12)
-                .width(Length::Fill)
-                .style(dark_pick_list),
+            pick_list(
+                formats,
+                Some(st.custom_format),
+                ModalMsg::CustomMcpFormatChanged
+            )
+            .padding([8, 12])
+            .text_size(12)
+            .width(Length::Fill)
+            .style(dark_pick_list),
         ]
         .spacing(8);
 
         if st.custom_format == McpConfigFormat::Custom {
             custom_col = custom_col.push(
-                text_input("Dot-separated key path (e.g. mcpServers or tools.mcp)", &st.custom_key)
-                    .on_input(ModalMsg::CustomMcpKeyChanged)
-                    .padding([8, 10])
-                    .size(12)
-                    .font(FONT_MONO)
-                    .width(Length::Fill)
-                    .style(dark_input),
+                text_input(
+                    "Dot-separated key path (e.g. mcpServers or tools.mcp)",
+                    &st.custom_key,
+                )
+                .on_input(ModalMsg::CustomMcpKeyChanged)
+                .padding([8, 10])
+                .size(12)
+                .font(FONT_MONO)
+                .width(Length::Fill)
+                .style(dark_input),
             );
         }
 
@@ -2241,20 +2707,18 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
                     .padding(10)
                     .style(dark_card),
             )
-            .push(
-                row![
-                    space().width(Length::Fill),
-                    button(
-                        text("Write to Config")
-                            .size(12)
-                            .font(FONT_MONO_BOLD)
-                            .color(Color::WHITE),
-                    )
-                    .padding([8, 14])
-                    .style(brand_button)
-                    .on_press(ModalMsg::WriteCustomMcp),
-                ],
-            );
+            .push(row![
+                space().width(Length::Fill),
+                button(
+                    text("Write to Config")
+                        .size(12)
+                        .font(FONT_MONO_BOLD)
+                        .color(Color::WHITE),
+                )
+                .padding([8, 14])
+                .style(brand_button)
+                .on_press(ModalMsg::WriteCustomMcp),
+            ]);
 
         col = col.push(
             container(custom_col)
@@ -2276,20 +2740,30 @@ fn view_settings_security<'a>(
             row![
                 icons::shield_check(
                     16.0,
-                    if st.encryption_available { GREEN_400 } else { YELLOW_400 }
+                    if st.encryption_available {
+                        GREEN_400
+                    } else {
+                        YELLOW_400
+                    }
                 ),
                 text("Encrypted Vault Status")
                     .size(13)
                     .font(FONT_MONO_BOLD)
                     .color(TEXT_PRIMARY),
                 space().width(Length::Fill),
-                text(if st.encryption_available {
+                text(if !st.key_storage_label.is_empty() {
+                    st.key_storage_label.as_str()
+                } else if st.encryption_available {
                     "OS Keyring Active"
                 } else {
-                    "Machine-Wrapped Key File"
+                    "Key file (protected by file permissions only)"
                 })
                 .size(11)
-                .color(if st.encryption_available { GREEN_400 } else { YELLOW_400 }),
+                .color(if st.encryption_available {
+                    GREEN_400
+                } else {
+                    YELLOW_400
+                }),
             ]
             .spacing(8)
             .align_y(alignment::Vertical::Center),
@@ -2314,6 +2788,22 @@ fn view_settings_security<'a>(
     } else {
         for h in known_hosts {
             let hp = h.host_port.clone();
+            let remove: Element<'a, ModalMsg> = if st.confirm_remove_host.is_asking(&h.host_port) {
+                crate::ui::confirm::confirm_row(
+                    "Stop trusting this key? The next connection asks again.",
+                    "Remove",
+                    ModalMsg::RemoveKnownHost(hp),
+                    ModalMsg::CancelConfirm,
+                )
+            } else {
+                crate::ui::hint::tip(
+                    button(icons::trash(13.0, RED_400))
+                        .padding(6)
+                        .style(danger_ghost_button)
+                        .on_press(ModalMsg::AskRemoveKnownHost(hp)),
+                    "Remove this trusted host key",
+                )
+            };
             kh_col = kh_col.push(
                 container(
                     row![
@@ -2329,10 +2819,7 @@ fn view_settings_security<'a>(
                         ]
                         .spacing(2),
                         space().width(Length::Fill),
-                        button(icons::trash(13.0, RED_400))
-                            .padding(6)
-                            .style(danger_ghost_button)
-                            .on_press(ModalMsg::RemoveKnownHost(hp)),
+                        remove,
                     ]
                     .align_y(alignment::Vertical::Center),
                 )
@@ -2342,11 +2829,14 @@ fn view_settings_security<'a>(
             );
         }
     }
+    if let Some(err) = &st.known_hosts_error {
+        kh_col = kh_col.push(error_banner(err));
+    }
 
     let mut lock_col = column![
         row![
             icons::lock_open(15.0, BRAND_400),
-            text("Master Passcode & Idle Lock")
+            text("App Lock Passcode & Idle Lock")
                 .size(13)
                 .font(FONT_MONO_BOLD)
                 .color(TEXT_PRIMARY),
@@ -2357,8 +2847,11 @@ fn view_settings_security<'a>(
         ]
         .spacing(8)
         .align_y(alignment::Vertical::Center),
+        text("The app lock hides Glyph's windows and pauses the tray and the agent API until the passcode is entered. It does not encrypt the vault: that is done with the key shown above.")
+            .size(11)
+            .color(TEXT_SECONDARY),
         row![
-            text_input("New passcode (min 4 chars)", &st.lock_new_passcode)
+            text_input("New passcode (min 8 chars)", &st.lock_new_passcode)
                 .secure(true)
                 .on_input(ModalMsg::LockPasscodeInput)
                 .padding([7, 10])
@@ -2381,20 +2874,18 @@ fn view_settings_security<'a>(
     ]
     .spacing(8);
 
-    let mut lock_btns = row![
-        button(
-            text(if st.lock_enabled {
-                "Update Passcode"
-            } else {
-                "Enable Passcode"
-            })
-            .size(11)
-            .color(Color::WHITE),
-        )
-        .padding([7, 12])
-        .style(brand_button)
-        .on_press(ModalMsg::SaveAppLock),
-    ]
+    let mut lock_btns = row![button(
+        text(if st.lock_enabled {
+            "Update Passcode"
+        } else {
+            "Enable Passcode"
+        })
+        .size(11)
+        .color(Color::WHITE),
+    )
+    .padding([7, 12])
+    .style(brand_button)
+    .on_press(ModalMsg::SaveAppLock),]
     .spacing(8);
     if st.lock_enabled {
         lock_btns = lock_btns
@@ -2409,41 +2900,56 @@ fn view_settings_security<'a>(
                     .padding([7, 10])
                     .style(secondary_button)
                     .on_press(ModalMsg::LockNow),
-            )
-            .push(
+            );
+        if !st.confirm_disable_lock {
+            lock_btns = lock_btns.push(
                 button(text("Disable Lock").size(11))
                     .padding([7, 10])
                     .style(danger_ghost_button)
-                    .on_press(ModalMsg::DisableAppLock),
+                    .on_press(ModalMsg::AskDisableAppLock),
             );
+        }
     }
     lock_col = lock_col.push(lock_btns);
+    if st.lock_enabled && st.confirm_disable_lock {
+        lock_col = lock_col.push(crate::ui::confirm::confirm_row(
+            "Turn the app lock off? Glyph will open without asking for the passcode.",
+            "Disable lock",
+            ModalMsg::DisableAppLock,
+            ModalMsg::CancelConfirm,
+        ));
+    }
+    if let Err(e) = parse_idle_minutes(&st.lock_idle_mins) {
+        lock_col = lock_col.push(text(e).size(11).color(RED_400));
+    }
     if let Some(msg) = &st.lock_status {
         lock_col = lock_col.push(success_banner(msg));
     }
     if let Some(err) = &st.lock_error {
         lock_col = lock_col.push(error_banner(err));
     }
-    let lock_card = container(lock_col).width(Length::Fill).padding(12).style(dark_card);
+    let lock_card = container(lock_col)
+        .width(Length::Fill)
+        .padding(12)
+        .style(dark_card);
 
-    let mut hl_col = column![
-        row![
-            icons::highlighter(15.0, BRAND_400),
-            text("Terminal Highlight Rules (Regex)")
-                .size(13)
-                .font(FONT_MONO_BOLD)
-                .color(TEXT_PRIMARY),
-        ]
-        .spacing(8)
-        .align_y(alignment::Vertical::Center),
+    let mut hl_col = column![row![
+        icons::highlighter(15.0, BRAND_400),
+        text("Terminal Highlight Rules (Regex)")
+            .size(13)
+            .font(FONT_MONO_BOLD)
+            .color(TEXT_PRIMARY),
     ]
+    .spacing(8)
+    .align_y(alignment::Vertical::Center),]
     .spacing(8);
 
     for rule in &st.highlight_rules {
         let rid = rule.id.clone();
         hl_col = hl_col.push(
             row![
-                checkbox(rule.enabled).on_toggle(move |_| ModalMsg::ToggleHighlightRule(rid.clone())),
+                checkbox(rule.enabled)
+                    .on_toggle(move |_| ModalMsg::ToggleHighlightRule(rid.clone())),
                 text(&rule.name)
                     .size(12)
                     .font(FONT_MONO_BOLD)
@@ -2501,7 +3007,10 @@ fn view_settings_security<'a>(
     if let Some(err) = &st.hl_error {
         hl_col = hl_col.push(error_banner(err));
     }
-    let hl_card = container(hl_col).width(Length::Fill).padding(12).style(dark_card);
+    let hl_card = container(hl_col)
+        .width(Length::Fill)
+        .padding(12)
+        .style(dark_card);
 
     column![
         vault_card,
@@ -2529,12 +3038,16 @@ fn view_settings_sync<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
                 .color(if active { Color::WHITE } else { TEXT_LIGHT }),
         )
         .padding([7, 12])
-        .style(if active { brand_button } else { secondary_button })
+        .style(if active {
+            brand_button
+        } else {
+            secondary_button
+        })
         .on_press(ModalMsg::SyncSelectBackend(b))
     };
 
     let mut col = column![
-        text("Zero-Knowledge End-to-End Encrypted Sync")
+        text("End-to-End Encrypted Sync")
             .size(15)
             .font(FONT_MONO_BOLD)
             .color(TEXT_PRIMARY),
@@ -2608,6 +3121,15 @@ fn view_settings_sync<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
                                 .style(dark_input),
                         ]
                         .spacing(8),
+                        row![
+                            checkbox(st.sync_allow_insecure_http)
+                                .on_toggle(ModalMsg::SyncAllowInsecureHttpToggled),
+                            text("Allow an http:// address (the WebDAV password is then sent unencrypted)")
+                                .size(11)
+                                .color(if st.sync_allow_insecure_http { YELLOW_400 } else { TEXT_LIGHT }),
+                        ]
+                        .spacing(8)
+                        .align_y(alignment::Vertical::Center),
                     ]
                     .spacing(8),
                 )
@@ -2621,10 +3143,13 @@ fn view_settings_sync<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
     col = col.push(
         container(
             column![
-                text("Zero-Knowledge Encryption Passphrase")
+                text("Sync Encryption Passphrase")
                     .size(12)
                     .font(FONT_MONO_BOLD)
                     .color(TEXT_LIGHT),
+                text("At least 8 characters for a new sync location. Every device must use the same passphrase.")
+                    .size(11)
+                    .color(TEXT_SECONDARY),
                 text_input("Required when running Sync Now (never written to disk)", &st.sync_passphrase)
                     .secure(true)
                     .on_input(ModalMsg::SyncPassphrase)
@@ -2683,7 +3208,7 @@ fn view_settings_mobile<'a>() -> Element<'a, ModalMsg> {
                 .size(16)
                 .font(FONT_MONO_BOLD)
                 .color(TEXT_PRIMARY),
-            text("Carry your SSH servers, live 5-metric telemetry, PTY terminal, SFTP editor, and Docker manager on Android with full AES-256-GCM .glyph backup interoperability.")
+            text("Carry your SSH servers, live 5-metric telemetry, PTY terminal, SFTP editor, and Docker manager on Android, which can import .glyph server exports.")
                 .size(12)
                 .color(TEXT_SECONDARY),
             button(
@@ -2740,28 +3265,26 @@ fn view_settings_updates<'a>(updater: &'a AppUpdateState) -> Element<'a, ModalMs
         check_btn.on_press(ModalMsg::CheckUpdates)
     };
 
-    let mut col = column![
-        container(
-            row![
-                column![
-                    text(format!("Glyph Desktop v{APP_VERSION}"))
-                        .size(15)
-                        .font(FONT_UI_BOLD)
-                        .color(TEXT_PRIMARY),
-                    text("Made by TheLunatic1 (Salman Toha) · Pure Rust v3")
-                        .size(11)
-                        .color(TEXT_SECONDARY),
-                ]
-                .spacing(3),
-                space().width(Length::Fill),
-                check_btn,
+    let mut col = column![container(
+        row![
+            column![
+                text(format!("Glyph Desktop v{APP_VERSION}"))
+                    .size(15)
+                    .font(FONT_UI_BOLD)
+                    .color(TEXT_PRIMARY),
+                text("Made by TheLunatic1 (Salman Toha)")
+                    .size(11)
+                    .color(TEXT_SECONDARY),
             ]
-            .align_y(alignment::Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding(16)
-        .style(dark_card),
-    ]
+            .spacing(3),
+            space().width(Length::Fill),
+            check_btn,
+        ]
+        .align_y(alignment::Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding(16)
+    .style(dark_card),]
     .spacing(12);
 
     if let Some(err) = &updater.error {
@@ -2833,7 +3356,12 @@ fn view_settings_updates<'a>(updater: &'a AppUpdateState) -> Element<'a, ModalMs
     if let Some(rel) = &updater.info {
         let newer = is_newer_version(APP_VERSION, &rel.version);
         let mut btn_row = row![].spacing(8).align_y(alignment::Vertical::Center);
-        if newer && !matches!(updater.stage, UpdateStage::Downloading | UpdateStage::Downloaded) {
+        if newer
+            && !matches!(
+                updater.stage,
+                UpdateStage::Downloading | UpdateStage::Downloaded
+            )
+        {
             btn_row = btn_row.push(
                 button(
                     row![
@@ -2877,21 +3405,19 @@ fn view_settings_updates<'a>(updater: &'a AppUpdateState) -> Element<'a, ModalMs
             .on_press(ModalMsg::OpenUpdateReleaseUrl(rel.html_url.clone())),
         );
 
-        let mut release_card = column![
-            row![
-                text(if newer {
-                    format!("New Release Available: {}", rel.tag_name)
-                } else {
-                    format!("Up to date (Latest GitHub Release: {})", rel.tag_name)
-                })
-                .size(13)
-                .font(FONT_MONO_BOLD)
-                .color(if newer { BRAND_300 } else { GREEN_400 }),
-                space().width(Length::Fill),
-                btn_row,
-            ]
-            .align_y(alignment::Vertical::Center),
+        let mut release_card = column![row![
+            text(if newer {
+                format!("New Release Available: {}", rel.tag_name)
+            } else {
+                format!("Up to date (Latest GitHub Release: {})", rel.tag_name)
+            })
+            .size(13)
+            .font(FONT_MONO_BOLD)
+            .color(if newer { BRAND_300 } else { GREEN_400 }),
+            space().width(Length::Fill),
+            btn_row,
         ]
+        .align_y(alignment::Vertical::Center),]
         .spacing(6);
 
         if let Some((asset, _)) = select_desktop_update_asset(rel) {
@@ -2927,10 +3453,13 @@ fn view_settings_updates<'a>(updater: &'a AppUpdateState) -> Element<'a, ModalMs
 }
 
 fn view_mobile<'a>(st: &'a MobileModalState) -> Element<'a, ModalMsg> {
-    let ver_label = st
-        .latest_version
-        .clone()
-        .unwrap_or_else(|| if st.loading { "Fetching...".into() } else { "Latest".into() });
+    let ver_label = st.latest_version.clone().unwrap_or_else(|| {
+        if st.loading {
+            "Fetching...".into()
+        } else {
+            "Latest".into()
+        }
+    });
 
     let top_bar = container(space().width(Length::Fill).height(4.0))
         .width(Length::Fill)
@@ -2963,12 +3492,30 @@ fn view_mobile<'a>(st: &'a MobileModalState) -> Element<'a, ModalMsg> {
                     .size(18)
                     .font(FONT_UI_BOLD)
                     .color(TEXT_PRIMARY),
-                container(text("Android APK").size(10).font(FONT_UI_BOLD).color(BRAND_300))
-                    .padding([2, 8])
-                    .style(pill_badge(rgba(BRAND_500, 0.14), rgba(BRAND_500, 0.3), BRAND_300)),
-                container(text(ver_label).size(10).font(FONT_MONO_MEDIUM).color(GREEN_400))
-                    .padding([2, 8])
-                    .style(pill_badge(rgba(GREEN_500, 0.14), rgba(GREEN_500, 0.3), GREEN_400)),
+                container(
+                    text("Android APK")
+                        .size(10)
+                        .font(FONT_UI_BOLD)
+                        .color(BRAND_300)
+                )
+                .padding([2, 8])
+                .style(pill_badge(
+                    rgba(BRAND_500, 0.14),
+                    rgba(BRAND_500, 0.3),
+                    BRAND_300
+                )),
+                container(
+                    text(ver_label)
+                        .size(10)
+                        .font(FONT_MONO_MEDIUM)
+                        .color(GREEN_400)
+                )
+                .padding([2, 8])
+                .style(pill_badge(
+                    rgba(GREEN_500, 0.14),
+                    rgba(GREEN_500, 0.3),
+                    GREEN_400
+                )),
             ]
             .spacing(8)
             .align_y(alignment::Vertical::Center),
@@ -3036,7 +3583,11 @@ fn view_mobile<'a>(st: &'a MobileModalState) -> Element<'a, ModalMsg> {
             text("GitHub Page")
                 .size(11)
                 .font(FONT_MONO_BOLD)
-                .color(if !is_apk { Color::WHITE } else { TEXT_SECONDARY }),
+                .color(if !is_apk {
+                    Color::WHITE
+                } else {
+                    TEXT_SECONDARY
+                }),
         )
         .padding([6, 12])
         .style(move |_, _| {
@@ -3114,7 +3665,7 @@ fn view_mobile<'a>(st: &'a MobileModalState) -> Element<'a, ModalMsg> {
     let sync_banner = container(
         row![
             icons::shield_check(16.0, BRAND_300),
-            text("100% Vault Sync: Export .glyph backups on Desktop and import directly into Glyph Android using AES-256-GCM + scrypt.")
+            text("Move servers to Glyph Android: export a .glyph file here (server entries only; no SSH keys, identities or secrets) and import it in the app.")
                 .size(11)
                 .color(TEXT_LIGHT),
         ]
@@ -3247,7 +3798,94 @@ fn success_banner<'a, M: 'a>(msg: &'a str) -> Element<'a, M> {
     .into()
 }
 
-#[allow(dead_code)]
-fn _keep_unused_constants_alive() {
-    let _ = (DARK_600, BRAND_300);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_needs_a_password() {
+        // Typed once, as in 3.0.3.
+        assert!(export_password_error("").is_some());
+        assert_eq!(export_password_error("hunter22"), None);
+    }
+
+    #[test]
+    fn idle_minutes_are_validated_not_defaulted() {
+        assert_eq!(parse_idle_minutes(" 15 "), Ok(15));
+        assert_eq!(parse_idle_minutes("0"), Ok(0), "0 turns the idle lock off");
+        assert_eq!(parse_idle_minutes("1440"), Ok(1440));
+        // These used to be saved as 15 without a word.
+        for bad in ["", "abc", "1.5", "-3", "1441", "99999999999"] {
+            assert!(parse_idle_minutes(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn highlight_colour_must_be_six_hex_digits() {
+        assert_eq!(parse_hex_colour("").as_deref(), Ok("#f87171"));
+        assert_eq!(parse_hex_colour(" #F87171 ").as_deref(), Ok("#f87171"));
+        assert_eq!(parse_hex_colour("00ff00").as_deref(), Ok("#00ff00"));
+        for bad in ["red", "#fff", "#gggggg", "#1234567", "\u{e9}\u{e9}\u{e9}"] {
+            assert!(parse_hex_colour(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn locking_empties_what_was_typed_into_a_dialog() {
+        let mut st = SettingsModalState::new(true, String::new());
+        st.lock_new_passcode = "correct horse".into();
+        st.lock_confirm_passcode = "correct horse".into();
+        st.sync_webdav_pass = "dav".into();
+        st.sync_passphrase = "sync".into();
+        let mut m = ManagerModal::Settings(Box::new(st));
+        m.scrub_secrets();
+        let ManagerModal::Settings(st) = &m else {
+            unreachable!()
+        };
+        assert!(st.lock_new_passcode.is_empty() && st.lock_confirm_passcode.is_empty());
+        assert!(st.sync_webdav_pass.is_empty() && st.sync_passphrase.is_empty());
+
+        let mut m = ManagerModal::SshKeys(SshKeysModalState {
+            gen_passphrase: "a".into(),
+            imp_passphrase: "b".into(),
+            imp_pem: Some("-----BEGIN OPENSSH PRIVATE KEY-----".into()),
+            ..Default::default()
+        });
+        m.scrub_secrets();
+        let ManagerModal::SshKeys(st) = &m else {
+            unreachable!()
+        };
+        assert!(st.gen_passphrase.is_empty() && st.imp_passphrase.is_empty());
+        assert_eq!(st.imp_pem, None);
+
+        let mut m = ManagerModal::Export(ExportModalState {
+            password: "pw".into(),
+            ..ExportModalState::new(&[])
+        });
+        m.scrub_secrets();
+        let ManagerModal::Export(st) = &m else {
+            unreachable!()
+        };
+        assert!(st.password.is_empty());
+    }
+
+    #[test]
+    fn escape_drops_a_pending_question_before_closing() {
+        let mut keys = ManagerModal::SshKeys(SshKeysModalState {
+            confirm_delete: Some(("k1".into(), "Delete?".into())),
+            ..Default::default()
+        });
+        assert!(keys.cancel_pending_confirm());
+        assert!(
+            !keys.cancel_pending_confirm(),
+            "nothing left: Escape closes"
+        );
+
+        let mut st = SettingsModalState::new(true, String::new());
+        st.confirm_disable_lock = true;
+        st.confirm_remove_host.ask("example.org:22");
+        let mut settings = ManagerModal::Settings(Box::new(st));
+        assert!(settings.cancel_pending_confirm());
+        assert!(!settings.cancel_pending_confirm());
+    }
 }

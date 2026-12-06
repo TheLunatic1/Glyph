@@ -235,12 +235,7 @@ pub fn spawn_terminal_tui() -> Result<PathBuf> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .with_context(|| {
-                format!(
-                    "Failed launching macOS Terminal for {}",
-                    cli.display()
-                )
-            })?;
+            .with_context(|| format!("Failed launching macOS Terminal for {}", cli.display()))?;
         Ok(cli)
     }
 

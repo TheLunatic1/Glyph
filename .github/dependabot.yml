@@ -1,0 +1,28 @@
+# Dependabot keeps the two kinds of pinned dependencies moving:
+#   - Cargo crates (Cargo.toml / Cargo.lock)
+#   - GitHub Actions, which the workflows pin to full commit SHAs
+#
+# The build tools pinned by hand in release.yml (libzt commit, appimagetool,
+# AppImage runtime) are not covered and have to be bumped manually.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request for all compatible (minor and patch) updates.
+      cargo-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

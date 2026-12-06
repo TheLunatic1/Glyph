@@ -2,8 +2,8 @@ use crate::theme::{
     brand_button, danger_button, dark_card, dark_input, dark_pick_list, dark_scrollable,
     ghost_icon_button, glass_panel, pill_badge, rgba, secondary_button, truncate_ellipsis,
     BRAND_300, BRAND_400, BRAND_500, DARK_700, DARK_800, DARK_900, FONT_MONO, FONT_MONO_BOLD,
-    FONT_UI_BOLD, FONT_UI_SEMIBOLD, GREEN_400, GREEN_500, RED_400, RED_500, TEXT_LIGHT,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400, YELLOW_500,
+    FONT_UI_BOLD, FONT_UI_SEMIBOLD, GREEN_400, GREEN_500, RED_400, RED_500, TEXT_LIGHT, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, YELLOW_400, YELLOW_500,
 };
 use crate::ui::icons;
 use glyph_core::containers::{ContainerAction, ContainerDetails, ContainerSummary};
@@ -63,6 +63,23 @@ pub struct ContainersPageState {
     pub active_tab: Option<String>, // None = Container List
     pub details: HashMap<String, ContainerTabDetail>,
     pub error: Option<String>,
+    /// "Compose Down" was clicked and waits for its confirmation.
+    pub confirm_compose_down: bool,
+    /// Containers whose logs / inspect request has not answered yet.
+    detail_in_flight: std::collections::HashSet<String>,
+}
+
+impl ContainersPageState {
+    /// Marks a detail request as started. False when one for the same
+    /// container is still running, in which case no new one may be sent.
+    pub fn begin_detail_load(&mut self, id: &str) -> bool {
+        self.detail_in_flight.insert(id.to_string())
+    }
+
+    /// The request answered (with data or an error).
+    pub fn finish_detail_load(&mut self, id: &str) {
+        self.detail_in_flight.remove(id);
+    }
 }
 
 impl Default for ContainersPageState {
@@ -80,6 +97,8 @@ impl Default for ContainersPageState {
             active_tab: None,
             details: HashMap::new(),
             error: None,
+            confirm_compose_down: false,
+            detail_in_flight: std::collections::HashSet::new(),
         }
     }
 }
@@ -95,6 +114,10 @@ pub enum ContainersPageMsg {
     ToggleCompose,
     ComposePathChanged(String),
     ComposeUp,
+    /// First click on "Compose Down": show the question.
+    AskComposeDown,
+    CancelComposeDown,
+    /// "Stop and remove" in the question.
     ComposeDown,
     Action(String, ContainerAction),
     SelectSubTab(String, ContainerSubTab),
@@ -132,7 +155,11 @@ fn build_tab_bar<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageM
             text("Container List")
                 .size(12)
                 .font(FONT_UI_SEMIBOLD)
-                .color(if is_list { TEXT_PRIMARY } else { TEXT_SECONDARY }),
+                .color(if is_list {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_SECONDARY
+                }),
         ]
         .spacing(6)
         .align_y(alignment::Vertical::Center),
@@ -158,10 +185,13 @@ fn build_tab_bar<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageM
                 .padding([8, 10])
                 .style(tab_btn_style(active))
                 .on_press(ContainersPageMsg::SwitchContainerTab(cid_click)),
-                button(icons::x_close(12.0, TEXT_MUTED))
-                    .padding([6, 6])
-                    .style(ghost_icon_button)
-                    .on_press(ContainersPageMsg::CloseContainerTab(cid_close)),
+                crate::ui::hint::tip(
+                    button(icons::x_close(12.0, TEXT_MUTED))
+                        .padding([6, 6])
+                        .style(ghost_icon_button)
+                        .on_press(ContainersPageMsg::CloseContainerTab(cid_close)),
+                    "Close tab",
+                ),
             ]
             .spacing(2)
             .align_y(alignment::Vertical::Center);
@@ -202,7 +232,11 @@ fn tab_btn_style(active: bool) -> impl Fn(&iced::Theme, button::Status) -> butto
         button::Style {
             background: Some(Background::Color(bg)),
             border: Border {
-                color: if active { BRAND_500 } else { Color::TRANSPARENT },
+                color: if active {
+                    BRAND_500
+                } else {
+                    Color::TRANSPARENT
+                },
                 width: if active { 1.0 } else { 0.0 },
                 radius: 8.0.into(),
             },
@@ -251,9 +285,13 @@ fn view_list<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageMsg> 
         button(
             row![
                 icons::refresh_cw(14.0, TEXT_LIGHT),
-                text(if st.loading { "Refreshing..." } else { "Refresh" })
-                    .size(12)
-                    .color(TEXT_LIGHT),
+                text(if st.loading {
+                    "Refreshing..."
+                } else {
+                    "Refresh"
+                })
+                .size(12)
+                .color(TEXT_LIGHT),
             ]
             .spacing(6)
             .align_y(alignment::Vertical::Center),
@@ -269,10 +307,14 @@ fn view_list<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageMsg> 
 
     if st.show_compose {
         let up_btn = button(
-            text(if st.compose_busy { "Running..." } else { "Compose Up" })
-                .size(12)
-                .font(FONT_MONO_BOLD)
-                .color(Color::WHITE),
+            text(if st.compose_busy {
+                "Running..."
+            } else {
+                "Compose Up"
+            })
+            .size(12)
+            .font(FONT_MONO_BOLD)
+            .color(Color::WHITE),
         )
         .padding([8, 14])
         .style(brand_button);
@@ -306,13 +348,25 @@ fn view_list<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageMsg> 
                 if st.compose_busy {
                     down_btn
                 } else {
-                    down_btn.on_press(ContainersPageMsg::ComposeDown)
+                    down_btn.on_press(ContainersPageMsg::AskComposeDown)
                 },
             ]
             .spacing(8)
             .align_y(alignment::Vertical::Center),
         ]
         .spacing(10);
+
+        if st.confirm_compose_down && !st.compose_busy {
+            compose_col = compose_col.push(crate::ui::confirm::confirm_row(
+                format!(
+                    "Stop and remove every container of the project in {}?",
+                    st.compose_path.trim()
+                ),
+                "Stop and remove",
+                ContainersPageMsg::ComposeDown,
+                ContainersPageMsg::CancelComposeDown,
+            ));
+        }
 
         if let Some(out) = &st.compose_output {
             compose_col = compose_col.push(
@@ -363,10 +417,14 @@ fn view_list<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageMsg> 
             .size(13)
             .width(Length::Fill)
             .style(dark_input),
-        text(format!("{} of {} containers", filtered.len(), st.containers.len()))
-            .size(12)
-            .font(FONT_MONO)
-            .color(TEXT_MUTED),
+        text(format!(
+            "{} of {} containers",
+            filtered.len(),
+            st.containers.len()
+        ))
+        .size(12)
+        .font(FONT_MONO)
+        .color(TEXT_MUTED),
     ]
     .spacing(12)
     .align_y(alignment::Vertical::Center);
@@ -405,10 +463,14 @@ fn view_list<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageMsg> 
     let mut rows = column![head].spacing(6);
     if st.loading && st.containers.is_empty() {
         rows = rows.push(
-            container(text("Querying container runtime...").size(12).color(TEXT_MUTED))
-                .width(Length::Fill)
-                .padding(28)
-                .align_x(alignment::Horizontal::Center),
+            container(
+                text("Querying container runtime...")
+                    .size(12)
+                    .color(TEXT_MUTED),
+            )
+            .width(Length::Fill)
+            .padding(28)
+            .align_x(alignment::Horizontal::Center),
         );
     } else if filtered.is_empty() {
         rows = rows.push(
@@ -446,27 +508,37 @@ fn view_list<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageMsg> 
             let c_open = c.clone();
 
             let mut act_row = row![].spacing(4).width(Length::Fixed(140.0));
+            use crate::ui::hint::tip;
             if !is_running {
-                act_row = act_row.push(
+                act_row = act_row.push(tip(
                     button(icons::play(13.0, GREEN_400))
                         .padding(6)
                         .style(ghost_icon_button)
-                        .on_press(ContainersPageMsg::Action(cid.clone(), ContainerAction::Start)),
-                );
+                        .on_press(ContainersPageMsg::Action(
+                            cid.clone(),
+                            ContainerAction::Start,
+                        )),
+                    "Start container",
+                ));
             } else {
-                act_row = act_row.push(
+                act_row = act_row.push(tip(
                     button(icons::square(12.0, RED_400))
                         .padding(6)
                         .style(ghost_icon_button)
-                        .on_press(ContainersPageMsg::Action(cid.clone(), ContainerAction::Stop)),
-                );
+                        .on_press(ContainersPageMsg::Action(
+                            cid.clone(),
+                            ContainerAction::Stop,
+                        )),
+                    "Stop container",
+                ));
             }
-            act_row = act_row.push(
+            act_row = act_row.push(tip(
                 button(icons::rotate_cw(13.0, BRAND_300))
                     .padding(6)
                     .style(ghost_icon_button)
                     .on_press(ContainersPageMsg::Action(cid, ContainerAction::Restart)),
-            );
+                "Restart container",
+            ));
 
             rows = rows.push(
                 container(
@@ -504,7 +576,11 @@ fn view_list<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageMsg> 
                                     .color(state_col),
                             )
                             .padding([3, 8])
-                            .style(pill_badge(state_bg, rgba(state_col, 0.35), state_col)),
+                            .style(pill_badge(
+                                state_bg,
+                                rgba(state_col, 0.35),
+                                state_col
+                            )),
                         )
                         .width(Length::Fixed(100.0)),
                         container(
@@ -527,24 +603,20 @@ fn view_list<'a>(st: &'a ContainersPageState) -> Element<'a, ContainersPageMsg> 
     }
 
     col = col.push(
-        container(
-            scrollable(rows)
-                .height(Length::Fill)
-                .style(dark_scrollable),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(12)
-        .style(|_| container::Style {
-            background: Some(Background::Color(DARK_800)),
-            border: Border {
-                color: DARK_700,
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            snap: true,
-            ..Default::default()
-        }),
+        container(scrollable(rows).height(Length::Fill).style(dark_scrollable))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(12)
+            .style(|_| container::Style {
+                background: Some(Background::Color(DARK_800)),
+                border: Border {
+                    color: DARK_700,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                snap: true,
+                ..Default::default()
+            }),
     );
 
     col.width(Length::Fill).height(Length::Fill).into()
@@ -576,26 +648,38 @@ fn view_detail<'a>(
                 button(
                     row![
                         icons::square(12.0, Color::WHITE),
-                        text("Stop").size(12).font(FONT_UI_SEMIBOLD).color(Color::WHITE),
+                        text("Stop")
+                            .size(12)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(Color::WHITE),
                     ]
                     .spacing(6)
                     .align_y(alignment::Vertical::Center),
                 )
                 .padding([7, 12])
                 .style(danger_button)
-                .on_press(ContainersPageMsg::Action(cid.clone(), ContainerAction::Stop))
+                .on_press(ContainersPageMsg::Action(
+                    cid.clone(),
+                    ContainerAction::Stop,
+                ))
             } else {
                 button(
                     row![
                         icons::play(12.0, Color::WHITE),
-                        text("Start").size(12).font(FONT_UI_SEMIBOLD).color(Color::WHITE),
+                        text("Start")
+                            .size(12)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(Color::WHITE),
                     ]
                     .spacing(6)
                     .align_y(alignment::Vertical::Center),
                 )
                 .padding([7, 12])
                 .style(brand_button)
-                .on_press(ContainersPageMsg::Action(cid.clone(), ContainerAction::Start))
+                .on_press(ContainersPageMsg::Action(
+                    cid.clone(),
+                    ContainerAction::Start,
+                ))
             },
             button(
                 row![
@@ -607,7 +691,10 @@ fn view_detail<'a>(
             )
             .padding([7, 12])
             .style(secondary_button)
-            .on_press(ContainersPageMsg::Action(cid.clone(), ContainerAction::Restart)),
+            .on_press(ContainersPageMsg::Action(
+                cid.clone(),
+                ContainerAction::Restart
+            )),
             button(icons::refresh_cw(14.0, TEXT_LIGHT))
                 .padding([7, 10])
                 .style(secondary_button)
@@ -623,7 +710,12 @@ fn view_detail<'a>(
     let subtabs = row![
         subtab_btn("Logs", ContainerSubTab::Logs, det.subtab, cid.clone()),
         subtab_btn("Inspect", ContainerSubTab::Inspect, det.subtab, cid.clone()),
-        subtab_btn("Settings", ContainerSubTab::Settings, det.subtab, cid.clone()),
+        subtab_btn(
+            "Settings",
+            ContainerSubTab::Settings,
+            det.subtab,
+            cid.clone()
+        ),
     ]
     .spacing(8);
 
@@ -675,9 +767,14 @@ fn view_detail<'a>(
                 .width(Length::Fill);
 
                 let json_box = container(
-                    scrollable(text(&ins.raw_json).size(11).font(FONT_MONO).color(TEXT_LIGHT))
-                        .height(Length::Fill)
-                        .style(dark_scrollable),
+                    scrollable(
+                        text(&ins.raw_json)
+                            .size(11)
+                            .font(FONT_MONO)
+                            .color(TEXT_LIGHT),
+                    )
+                    .height(Length::Fill)
+                    .style(dark_scrollable),
                 )
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -689,12 +786,16 @@ fn view_detail<'a>(
                     .height(Length::Fill)
                     .into()
             } else {
-                container(text("Loading container inspection data...").size(12).color(TEXT_MUTED))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .padding(24)
-                    .style(dark_card)
-                    .into()
+                container(
+                    text("Loading container inspection data...")
+                        .size(12)
+                        .color(TEXT_MUTED),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(dark_card)
+                .into()
             }
         }
 
@@ -728,7 +829,9 @@ fn view_detail<'a>(
                     .spacing(6)
                     .width(Length::FillPortion(1)),
                     column![
-                        text("Memory Limit (e.g. 512m)").size(11).color(TEXT_SECONDARY),
+                        text("Memory Limit (e.g. 512m)")
+                            .size(11)
+                            .color(TEXT_SECONDARY),
                         text_input("512m", &det.mem_limit)
                             .on_input(move |v| ContainersPageMsg::MemLimitChanged(cid_m.clone(), v))
                             .padding([8, 12])
@@ -770,11 +873,18 @@ fn view_detail<'a>(
                 form = form.push(text(st).size(12).color(GREEN_400));
             }
 
-            container(form).width(Length::Fill).padding(18).style(dark_card).into()
+            container(form)
+                .width(Length::Fill)
+                .padding(18)
+                .style(dark_card)
+                .into()
         }
     };
 
-    col.push(body).width(Length::Fill).height(Length::Fill).into()
+    col.push(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn subtab_btn<'a>(
@@ -817,4 +927,23 @@ fn mini_stat<'a>(label: &'static str, val: &'a str) -> Element<'a, ContainersPag
     .padding(10)
     .style(dark_card)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_polls_do_not_overlap() {
+        let mut st = ContainersPageState::default();
+        assert!(st.begin_detail_load("web"));
+        // The answer has not come back yet: no second request for "web".
+        assert!(!st.begin_detail_load("web"));
+        // Another container is independent.
+        assert!(st.begin_detail_load("db"));
+        st.finish_detail_load("web");
+        assert!(st.begin_detail_load("web"));
+        // Finishing something that was never started is harmless.
+        st.finish_detail_load("ghost");
+    }
 }

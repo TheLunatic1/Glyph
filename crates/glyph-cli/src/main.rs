@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[command(
     name = "glyph-cli",
     version,
-    about = "Glyph CLI/TUI — Pure-Rust SSH, SFTP, ZeroTier, Tunnel, Docker & Telemetry (companion to Glyph Desktop GUI)"
+    about = "Glyph CLI/TUI — SSH, SFTP, ZeroTier, Tunnel, Docker & Telemetry (companion to Glyph Desktop GUI)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -190,12 +190,12 @@ enum Commands {
         #[command(subcommand)]
         action: KnownHostsSub,
     },
-    /// Import servers from OpenSSH config or an encrypted .glyph backup
+    /// Import servers from OpenSSH config or an encrypted .glyph server export
     Import {
         #[command(subcommand)]
         source: ImportSub,
     },
-    /// Export saved servers to an encrypted .glyph backup file
+    /// Export saved servers to an encrypted .glyph file (server entries only, not a full backup)
     Export {
         /// Output .glyph file path
         file: PathBuf,
@@ -328,7 +328,7 @@ enum KnownHostsSub {
 enum ImportSub {
     /// Import hosts from ~/.ssh/config (or a custom file)
     SshConfig { path: Option<PathBuf> },
-    /// Import hosts from an encrypted .glyph backup file
+    /// Import hosts from an encrypted .glyph server export
     Vault { file: PathBuf },
 }
 
@@ -415,7 +415,28 @@ async fn main() -> Result<()> {
             key,
             port,
             command,
-        } => ssh_client::cmd_exec(&target, &command, trust_host, zerotier, key, port).await,
+        } => {
+            // Like `ssh host cmd`: end with the remote command's exit status, or 255 when
+            // the connection itself failed, so scripts can tell the two apart.
+            let code = match ssh_client::cmd_exec(
+                &target, &command, trust_host, zerotier, key, port,
+            )
+            .await
+            {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("glyph-cli: {e:#}");
+                    ssh_client::EXIT_TRANSPORT_FAILURE
+                }
+            };
+            if code != 0 {
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Commands::Stats {
             target,
             watch,
@@ -513,14 +534,17 @@ mod tests {
 
     #[test]
     fn parses_core_cli_subcommands() {
-        let c1 = Cli::try_parse_from(["glyph", "connect", "home", "--zerotier", "b9a18a606ff2dd95"])
-            .unwrap();
+        let c1 =
+            Cli::try_parse_from(["glyph", "connect", "home", "--zerotier", "b9a18a606ff2dd95"])
+                .unwrap();
         assert!(matches!(c1.command, Some(Commands::Connect { .. })));
 
-        let c2 = Cli::try_parse_from(["glyph", "exec", "root@10.0.0.1", "--", "uname", "-a"])
-            .unwrap();
+        let c2 =
+            Cli::try_parse_from(["glyph", "exec", "root@10.0.0.1", "--", "uname", "-a"]).unwrap();
         match c2.command {
-            Some(Commands::Exec { target, command, .. }) => {
+            Some(Commands::Exec {
+                target, command, ..
+            }) => {
                 assert_eq!(target, "root@10.0.0.1");
                 assert_eq!(command, vec!["uname", "-a"]);
             }

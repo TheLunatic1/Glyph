@@ -1,6 +1,8 @@
 use glyph_api::{
-    ensure_mcp_token, start_local_api, ApiHostKeyPolicy, LocalVaultApiController,
+    ensure_mcp_token, rotate_mcp_token, start_local_api, ApiAccessControl, LocalApiHandle,
+    LocalVaultApiController,
 };
+use glyph_core::agent_access::{AgentAccessMode, AgentAccessSettings};
 use glyph_core::models::{
     AuthMethod, HostGroup, IdentityInput, ServerConfigInput, SshKeyAlgorithm,
 };
@@ -58,7 +60,10 @@ impl SimpleSftpServer {
             return self.root.clone();
         }
         let mut out = self.root.clone();
-        for comp in rel.split('/').filter(|s| !s.is_empty() && *s != "." && *s != "..") {
+        for comp in rel
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        {
             out.push(comp);
         }
         out
@@ -202,7 +207,8 @@ impl SftpHandler for SimpleSftpServer {
         oldpath: String,
         newpath: String,
     ) -> Result<Status, Self::Error> {
-        fs::rename(self.resolve(&oldpath), self.resolve(&newpath)).map_err(|_| SftpStatus::Failure)?;
+        fs::rename(self.resolve(&oldpath), self.resolve(&newpath))
+            .map_err(|_| SftpStatus::Failure)?;
         Ok(Self::ok(id))
     }
 
@@ -227,7 +233,8 @@ impl SftpHandler for SimpleSftpServer {
         let file = opts.open(&path).map_err(|_| SftpStatus::NoSuchFile)?;
         let handle = format!("m-{}", self.next_id);
         self.next_id += 1;
-        self.handles.insert(handle.clone(), OpenFileState::File(file));
+        self.handles
+            .insert(handle.clone(), OpenFileState::File(file));
         Ok(Handle { id, handle })
     }
 
@@ -321,9 +328,7 @@ impl Handler for LoopbackMcpSshHandler {
                 });
             }
             Err(_) => {
-                reply
-                    .reject(russh::ChannelOpenFailure::ConnectFailed)
-                    .await;
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             }
         }
         Ok(())
@@ -359,7 +364,17 @@ impl Handler for LoopbackMcpSshHandler {
         session.channel_success(channel)?;
         let cmd = String::from_utf8_lossy(data).to_string();
         let handle = session.handle();
-        if cmd.contains("===GLYPH_DELIMITER===") {
+        let mut exit_status = 0u32;
+        if cmd == "glyph-test hang" {
+            // Like `tail -f`: accepted, then silence. No exit status, no EOF, no close.
+            return Ok(());
+        } else if cmd == "glyph-test fail" {
+            let _ = handle.data(channel, "partial out\n").await;
+            let _ = handle
+                .extended_data(channel, 1, "boom: no such thing\n")
+                .await;
+            exit_status = 3;
+        } else if cmd.contains("===GLYPH_DELIMITER===") {
             let _ = handle
                 .data(
                     channel,
@@ -420,7 +435,7 @@ NO_GPU\n",
         } else if let Some(rest) = cmd.strip_prefix("echo ") {
             let _ = handle.data(channel, format!("{}\n", rest.trim())).await;
         }
-        let _ = handle.exit_status_request(channel, 0).await;
+        let _ = handle.exit_status_request(channel, exit_status).await;
         let _ = handle.eof(channel).await;
         let _ = handle.close(channel).await;
         Ok(())
@@ -543,13 +558,24 @@ async fn call_tool(
     (is_error, parsed)
 }
 
+/// Full access, with first-use host-key trust switched on because the test servers
+/// have never been connected to.
+fn full_access() -> AgentAccessSettings {
+    AgentAccessSettings {
+        mode: AgentAccessMode::Full,
+        auto_trust_new_host_keys: true,
+        allow_non_loopback_remote_tunnels: false,
+    }
+}
+
 #[tokio::test]
-async fn glyph_mcp_stdio_all_13_tools_e2e() {
+async fn glyph_mcp_stdio_all_36_tools_e2e() {
     let uniq = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let temp_dir = std::env::temp_dir().join(format!("glyph-mcp-e2e-{}-{uniq}", std::process::id()));
+    let temp_dir =
+        std::env::temp_dir().join(format!("glyph-mcp-e2e-{}-{uniq}", std::process::id()));
     let sftp_root = temp_dir.join("sftp");
     fs::create_dir_all(&sftp_root).expect("mkdir");
 
@@ -611,16 +637,22 @@ async fn glyph_mcp_stdio_all_13_tools_e2e() {
 
     let vault_arc = Arc::new(StdMutex::new(vault));
     let sessions: Arc<Mutex<HashMap<String, SshSession>>> = Arc::new(Mutex::new(HashMap::new()));
+    let access = ApiAccessControl::new(full_access());
     let controller = Arc::new(LocalVaultApiController::new(
         Arc::clone(&vault_arc),
         Arc::clone(&sessions),
         None,
-        ApiHostKeyPolicy::AutoTrustFirstUse,
+        access.clone(),
     ));
 
-    let api_handle = start_local_api(SocketAddr::from(([127, 0, 0, 1], 0)), token, controller)
-        .await
-        .expect("start api");
+    let api_handle = start_local_api(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        token,
+        controller,
+        access,
+    )
+    .await
+    .expect("start api");
     let api_url = format!("http://{}", api_handle.addr());
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_glyph-mcp"))
@@ -678,10 +710,7 @@ async fn glyph_mcp_stdio_all_13_tools_e2e() {
     .await;
     let tools = list["result"]["tools"].as_array().expect("tools array");
     assert_eq!(tools.len(), 36);
-    let names: BTreeSet<&str> = tools
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
+    let names: BTreeSet<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in [
         "glyph_list_servers",
         "glyph_connect_server",
@@ -724,7 +753,8 @@ async fn glyph_mcp_stdio_all_13_tools_e2e() {
     }
 
     // 4. All 13 tools/call roundtrips
-    let (err, servers_val) = call_tool(&mut stdin, &mut lines, 10, "glyph_list_servers", json!({})).await;
+    let (err, servers_val) =
+        call_tool(&mut stdin, &mut lines, 10, "glyph_list_servers", json!({})).await;
     assert!(!err);
     assert_eq!(servers_val[0]["id"], server_id);
 
@@ -809,11 +839,9 @@ async fn glyph_mcp_stdio_all_13_tools_e2e() {
     .await;
     assert!(!err);
     assert_eq!(tun_stop["success"], true);
-    assert!(
-        tokio::net::TcpStream::connect(("127.0.0.1", local_port))
-            .await
-            .is_err()
-    );
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", local_port))
+        .await
+        .is_err());
 
     let (err, sec_add) = call_tool(
         &mut stdin,
@@ -1022,7 +1050,11 @@ async fn glyph_mcp_stdio_all_13_tools_e2e() {
     .await;
     assert!(!err);
     assert!(tuns.as_array().unwrap().iter().any(|t| t["id"] == rem_tid));
-    assert!(tuns.as_array().unwrap().iter().any(|t| t["id"] == socks_tid));
+    assert!(tuns
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == socks_tid));
 
     for (idx, tid) in [rem_tid, socks_tid].into_iter().enumerate() {
         let (err, _) = call_tool(
@@ -1119,19 +1151,45 @@ async fn glyph_mcp_stdio_all_13_tools_e2e() {
     )
     .await;
     assert!(!err);
-    assert!(pkgs.as_array().unwrap().iter().any(|p| p["name"] == "MCP Pack"));
+    assert!(pkgs
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "MCP Pack"));
 
     let (err, keys) = call_tool(&mut stdin, &mut lines, 51, "glyph_list_ssh_keys", json!({})).await;
     assert!(!err);
-    assert!(keys.as_array().unwrap().iter().any(|k| k["name"] == "MCP Key"));
+    assert!(keys
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k["name"] == "MCP Key"));
     assert!(!keys.to_string().contains("PRIVATE KEY"));
 
-    let (err, ids) = call_tool(&mut stdin, &mut lines, 52, "glyph_list_identities", json!({})).await;
+    let (err, ids) = call_tool(
+        &mut stdin,
+        &mut lines,
+        52,
+        "glyph_list_identities",
+        json!({}),
+    )
+    .await;
     assert!(!err);
-    assert!(ids.as_array().unwrap().iter().any(|i| i["name"] == "MCP Identity"));
+    assert!(ids
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["name"] == "MCP Identity"));
     assert!(!ids.to_string().contains("never-leak-over-mcp"));
 
-    let (err, kh) = call_tool(&mut stdin, &mut lines, 53, "glyph_list_known_hosts", json!({})).await;
+    let (err, kh) = call_tool(
+        &mut stdin,
+        &mut lines,
+        53,
+        "glyph_list_known_hosts",
+        json!({}),
+    )
+    .await;
     assert!(!err);
     assert!(!kh.as_array().unwrap().is_empty());
 
@@ -1157,9 +1215,21 @@ async fn glyph_mcp_stdio_all_13_tools_e2e() {
     assert!(!err);
     assert_eq!(disc["success"], true);
 
-    // Unknown tool cleanly sets isError: true
-    let (err, _) = call_tool(&mut stdin, &mut lines, 56, "glyph_does_not_exist", json!({})).await;
-    assert!(err);
+    // An unknown tool is a protocol error (-32602 Invalid params), not a tool result.
+    let unknown = rpc_call(
+        &mut stdin,
+        &mut lines,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 56,
+            "method": "tools/call",
+            "params": { "name": "glyph_does_not_exist", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(unknown["id"], 56);
+    assert_eq!(unknown["error"]["code"], -32602);
+    assert!(unknown.get("result").is_none());
 
     drop(stdin);
     let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
@@ -1170,4 +1240,472 @@ async fn glyph_mcp_stdio_all_13_tools_e2e() {
 
     api_handle.shutdown().await;
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+// ── Liveness, protocol errors, access refusals and token handling ─────────────
+
+type McpLines = tokio::io::Lines<BufReader<tokio::process::ChildStdout>>;
+
+fn spawn_mcp(
+    api_url: &str,
+    token_path: &std::path::Path,
+) -> (tokio::process::Child, tokio::process::ChildStdin, McpLines) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_glyph-mcp"))
+        .env("GLYPH_API_URL", api_url)
+        .env("GLYPH_MCP_TOKEN_FILE", token_path)
+        .env("GLYPH_NO_AUTOLAUNCH", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn glyph-mcp");
+    let stdin = child.stdin.take().expect("stdin");
+    let lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    (child, stdin, lines)
+}
+
+/// A mock SSH server with one saved server, the API in front of it, and a running
+/// `glyph-mcp` talking to that API.
+struct Harness {
+    temp_dir: PathBuf,
+    token_path: PathBuf,
+    server_id: String,
+    access: ApiAccessControl,
+    api: LocalApiHandle,
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    lines: McpLines,
+}
+
+impl Harness {
+    async fn start(tag: &str, settings: AgentAccessSettings) -> Self {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("glyph-mcp-e2e-{tag}-{}-{uniq}", std::process::id()));
+        let sftp_root = temp_dir.join("sftp");
+        fs::create_dir_all(&sftp_root).expect("mkdir");
+        let ssh_addr = spawn_ssh_server(sftp_root).await;
+
+        let mut vault =
+            VaultManager::open_for_test(temp_dir.join("vault"), [78u8; 32]).expect("vault");
+        let server_id = vault
+            .add_server(ServerConfigInput {
+                name: "MCP Box".into(),
+                host: "127.0.0.1".into(),
+                username: "mcpuser".into(),
+                port: ssh_addr.port(),
+                password: Some("mcppass".into()),
+                auth_method: AuthMethod::Password,
+                ..Default::default()
+            })
+            .expect("add server");
+
+        let token_path = temp_dir.join("mcp_token");
+        let token = ensure_mcp_token(&token_path).expect("token");
+        let access = ApiAccessControl::new(settings);
+        let controller = Arc::new(LocalVaultApiController::new(
+            Arc::new(StdMutex::new(vault)),
+            Arc::new(Mutex::new(HashMap::new())),
+            None,
+            access.clone(),
+        ));
+        let api = start_local_api(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            token,
+            controller,
+            access.clone(),
+        )
+        .await
+        .expect("start api");
+
+        let (child, stdin, lines) = spawn_mcp(&format!("http://{}", api.addr()), &token_path);
+        Self {
+            temp_dir,
+            token_path,
+            server_id,
+            access,
+            api,
+            child,
+            stdin,
+            lines,
+        }
+    }
+
+    async fn send_raw(&mut self, line: &str) {
+        self.stdin.write_all(line.as_bytes()).await.expect("write");
+        self.stdin.write_all(b"\n").await.expect("write newline");
+        self.stdin.flush().await.expect("flush");
+    }
+
+    async fn send(&mut self, msg: Value) {
+        self.send_raw(&msg.to_string()).await;
+    }
+
+    async fn recv(&mut self) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(20), self.lines.next_line())
+            .await
+            .expect("glyph-mcp did not answer in time")
+            .expect("read stdout")
+            .expect("unexpected EOF from glyph-mcp");
+        serde_json::from_str(&line).expect("parse response")
+    }
+
+    async fn rpc(&mut self, msg: Value) -> Value {
+        self.send(msg).await;
+        self.recv().await
+    }
+
+    fn tool_request(id: u64, tool: &str, arguments: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        })
+    }
+
+    /// Calls a tool and returns `isError`, the raw text and the text parsed as JSON.
+    async fn tool(&mut self, id: u64, tool: &str, arguments: Value) -> (bool, String, Value) {
+        let resp = self.rpc(Self::tool_request(id, tool, arguments)).await;
+        assert_eq!(resp["id"], id, "{resp}");
+        let is_error = resp["result"]["isError"].as_bool().expect("isError");
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let parsed = serde_json::from_str(&text).unwrap_or(Value::Null);
+        (is_error, text, parsed)
+    }
+
+    async fn finish(mut self) {
+        drop(self.stdin);
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.child.wait()).await;
+        self.api.shutdown().await;
+        let _ = fs::remove_dir_all(&self.temp_dir);
+    }
+}
+
+#[tokio::test]
+async fn server_stays_responsive_and_cancels_while_a_command_hangs() {
+    let mut h = Harness::start("live", full_access()).await;
+    let sid = h.server_id.clone();
+    let (err, text, _) = h
+        .tool(1, "glyph_connect_server", json!({ "serverId": sid }))
+        .await;
+    assert!(!err, "{text}");
+
+    // More never-ending commands than one SSH session runs at a time. Each is
+    // cancelled by the client; if cancelling did not stop the remote command, the
+    // final command below could not start.
+    for round in 0..6u64 {
+        let hang_id = 100 + round;
+        h.send(Harness::tool_request(
+            hang_id,
+            "glyph_execute_command",
+            json!({ "serverId": sid, "command": "glyph-test hang", "timeoutSeconds": 900 }),
+        ))
+        .await;
+
+        // While that call is running, ping and another tool call are answered.
+        let ping = h
+            .rpc(json!({ "jsonrpc": "2.0", "id": 200 + round, "method": "ping" }))
+            .await;
+        assert_eq!(ping["id"], 200 + round, "{ping}");
+        assert!(ping["result"].is_object());
+        let (err, _, servers) = h.tool(300 + round, "glyph_list_servers", json!({})).await;
+        assert!(!err);
+        assert_eq!(servers[0]["id"], sid);
+
+        h.send(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": hang_id, "reason": "test" }
+        }))
+        .await;
+    }
+
+    let (err, text, out) = h
+        .tool(
+            400,
+            "glyph_execute_command",
+            json!({ "serverId": sid, "command": "echo after-cancel" }),
+        )
+        .await;
+    assert!(!err, "{text}");
+    assert_eq!(out["stdout"], "after-cancel\n");
+    assert_eq!(out["exitCode"], 0);
+
+    // A cancelled request is never answered: the next line is the reply to this ping.
+    let ping = h
+        .rpc(json!({ "jsonrpc": "2.0", "id": 500, "method": "ping" }))
+        .await;
+    assert_eq!(ping["id"], 500, "{ping}");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn protocol_version_is_negotiated_and_bad_messages_get_proper_errors() {
+    let mut h = Harness::start("proto", full_access()).await;
+
+    let init = |id: u64, version: &str| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": version,
+                "capabilities": {},
+                "clientInfo": { "name": "mcp-e2e", "version": "1.0" }
+            }
+        })
+    };
+    let resp = h.rpc(init(1, "2025-03-26")).await;
+    assert_eq!(resp["result"]["protocolVersion"], "2025-03-26");
+    let resp = h.rpc(init(2, "2024-11-05")).await;
+    assert_eq!(resp["result"]["protocolVersion"], "2024-11-05");
+    // A version this server does not know is not echoed back.
+    let resp = h.rpc(init(3, "2099-12-31")).await;
+    assert_eq!(resp["result"]["protocolVersion"], "2025-06-18");
+
+    h.send_raw("{this is not json").await;
+    let resp = h.recv().await;
+    assert_eq!(resp["error"]["code"], -32700);
+    assert!(resp["id"].is_null());
+
+    h.send_raw(r#"[{"jsonrpc":"2.0","id":4,"method":"ping"}]"#)
+        .await;
+    let resp = h.recv().await;
+    assert_eq!(resp["error"]["code"], -32600);
+    assert!(resp["id"].is_null());
+
+    h.send_raw(r#"{"jsonrpc":"2.0","id":5}"#).await;
+    let resp = h.recv().await;
+    assert_eq!(resp["error"]["code"], -32600);
+    assert_eq!(resp["id"], 5);
+
+    let resp = h
+        .rpc(json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/list" }))
+        .await;
+    assert_eq!(resp["error"]["code"], -32601);
+
+    let resp = h
+        .rpc(Harness::tool_request(7, "glyph_no_such_tool", json!({})))
+        .await;
+    assert_eq!(resp["error"]["code"], -32602);
+
+    // A reply to a request this server never made is ignored, not answered.
+    h.send_raw(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#).await;
+    let resp = h
+        .rpc(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list" }))
+        .await;
+    assert_eq!(resp["id"], 8);
+    let tools = resp["result"]["tools"].as_array().expect("tools");
+    assert_eq!(tools.len(), 36);
+    for tool in tools {
+        assert!(tool["annotations"]["readOnlyHint"].is_boolean(), "{tool}");
+        assert!(
+            tool["annotations"]["destructiveHint"].is_boolean(),
+            "{tool}"
+        );
+    }
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn read_only_and_locked_refusals_and_command_results_reach_the_agent() {
+    let mut h = Harness::start(
+        "access",
+        AgentAccessSettings {
+            mode: AgentAccessMode::ReadOnly,
+            auto_trust_new_host_keys: true,
+            allow_non_loopback_remote_tunnels: false,
+        },
+    )
+    .await;
+    let sid = h.server_id.clone();
+
+    // Read-only: listing and reading work.
+    let (err, text, _) = h.tool(1, "glyph_list_servers", json!({})).await;
+    assert!(!err, "{text}");
+    let (err, text, _) = h
+        .tool(
+            2,
+            "glyph_sftp_list",
+            json!({ "serverId": sid, "path": "/" }),
+        )
+        .await;
+    assert!(!err, "{text}");
+    let (err, text, _) = h
+        .tool(3, "glyph_get_server_stats", json!({ "serverId": sid }))
+        .await;
+    assert!(!err, "{text}");
+
+    // Everything that runs or changes something is refused with a clear reason.
+    let refused: Vec<(&str, Value)> = vec![
+        (
+            "glyph_execute_command",
+            json!({ "serverId": sid, "command": "echo hi" }),
+        ),
+        (
+            "glyph_write_file",
+            json!({ "serverId": sid, "path": "/x.txt", "content": "x" }),
+        ),
+        (
+            "glyph_sftp_delete",
+            json!({ "serverId": sid, "path": "/x.txt" }),
+        ),
+        ("glyph_sftp_mkdir", json!({ "serverId": sid, "path": "/d" })),
+        (
+            "glyph_container_action",
+            json!({ "serverId": sid, "containerId": "c99", "action": "stop" }),
+        ),
+        (
+            "glyph_compose_action",
+            json!({ "serverId": sid, "dir": "/srv", "action": "down" }),
+        ),
+        (
+            "glyph_start_tunnel",
+            json!({ "serverId": sid, "remotePort": 80 }),
+        ),
+        (
+            "glyph_start_remote_tunnel",
+            json!({ "serverId": sid, "remotePort": 0, "localPort": 80 }),
+        ),
+        ("glyph_start_socks_tunnel", json!({ "serverId": sid })),
+        (
+            "glyph_add_secret",
+            json!({ "serverId": sid, "name": "K", "value": "v" }),
+        ),
+        (
+            "glyph_add_command",
+            json!({ "serverId": sid, "name": "n", "cmd": "ls" }),
+        ),
+        ("glyph_add_snippet_package", json!({ "name": "pack" })),
+    ];
+    for (i, (tool, args)) in refused.into_iter().enumerate() {
+        let (err, text, _) = h.tool(10 + i as u64, tool, args).await;
+        assert!(err, "{tool} must be refused in read-only mode");
+        assert!(text.contains("HTTP 403"), "{tool}: {text}");
+        assert!(text.contains("read-only"), "{tool}: {text}");
+    }
+    assert!(!h.temp_dir.join("sftp").join("x.txt").exists());
+
+    // Locked: nothing is answered, and the agent is told why.
+    h.access.set_locked(true);
+    let (err, text, _) = h.tool(40, "glyph_list_servers", json!({})).await;
+    assert!(err);
+    assert!(text.contains("HTTP 423"), "{text}");
+    assert!(text.contains("locked"), "{text}");
+    h.access.set_locked(false);
+
+    // Full access: exit status and stderr are reported separately, and a command
+    // that runs into its time limit is an error result with what it printed.
+    h.access.update_settings(full_access()).expect("update");
+    let (err, text, out) = h
+        .tool(
+            50,
+            "glyph_execute_command",
+            json!({ "serverId": sid, "command": "glyph-test fail" }),
+        )
+        .await;
+    assert!(!err, "{text}");
+    assert_eq!(out["exitCode"], 3);
+    assert_eq!(out["stdout"], "partial out\n");
+    assert_eq!(out["stderr"], "boom: no such thing\n");
+
+    let (err, text, out) = h
+        .tool(
+            51,
+            "glyph_execute_command",
+            json!({ "serverId": sid, "command": "glyph-test hang", "timeoutSeconds": 1 }),
+        )
+        .await;
+    assert!(err, "{text}");
+    assert_eq!(out["timedOut"], true);
+
+    let (err, text, _) = h
+        .tool(
+            52,
+            "glyph_execute_command",
+            json!({ "serverId": sid, "command": "echo x", "timeoutSeconds": 99999 }),
+        )
+        .await;
+    assert!(err);
+    assert!(text.contains("timeoutSeconds"), "{text}");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn token_is_only_sent_to_a_listener_that_proves_it_knows_it() {
+    // 1. Something else is listening on the API port and answers the handshake with
+    //    a made-up proof.
+    let temp_dir = std::env::temp_dir().join(format!(
+        "glyph-mcp-e2e-squat-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&temp_dir).expect("mkdir");
+    let token_path = temp_dir.join("mcp_token");
+    let token = ensure_mcp_token(&token_path).expect("token");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let squat_addr = listener.local_addr().expect("addr");
+    let seen: Arc<StdMutex<Vec<u8>>> = Arc::new(StdMutex::new(Vec::new()));
+    let seen_w = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let seen = Arc::clone(&seen_w);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    seen.lock().unwrap().extend_from_slice(&buf[..n]);
+                    let body = r#"{"service":"glyph-local-api","proof":"00"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    let (mut child, mut stdin, mut lines) = spawn_mcp(&format!("http://{squat_addr}"), &token_path);
+    let resp = rpc_call(
+        &mut stdin,
+        &mut lines,
+        Harness::tool_request(1, "glyph_list_servers", json!({})),
+    )
+    .await;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(text.contains("token was not sent"), "{text}");
+    let received = String::from_utf8_lossy(&seen.lock().unwrap()).to_string();
+    assert!(received.contains("/api/handshake?nonce="), "{received}");
+    assert!(!received.contains(&token), "the token reached a stranger");
+    assert!(!received.to_ascii_lowercase().contains("authorization"));
+    drop(stdin);
+    let _ = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+    let _ = fs::remove_dir_all(&temp_dir);
+
+    // 2. A real Glyph API whose token differs from the one in the file (as after a
+    //    restart that has not been picked up) is refused the same way.
+    let mut h = Harness::start("stale", full_access()).await;
+    let (err, text, _) = h.tool(1, "glyph_list_servers", json!({})).await;
+    assert!(!err, "{text}");
+    rotate_mcp_token(&h.token_path).expect("rotate");
+    let (err, text, _) = h.tool(2, "glyph_list_servers", json!({})).await;
+    assert!(err);
+    assert!(text.contains("token was not sent"), "{text}");
+    h.finish().await;
 }

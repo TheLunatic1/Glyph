@@ -2,18 +2,149 @@ name: CI (Windows, macOS, Linux)
 
 on:
   push:
-    branches: [main, v3-rust]
+    branches: ['**']
   pull_request:
-    branches: [main, v3-rust]
+    branches: [main]
+  # release.yml calls this workflow for the commit it is about to release and
+  # publishes only if every job here passes.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check instead of the one that triggered the run
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the older run, running or
+# waiting. Every other run gets a group of its own (one per branch and commit,
+# or per released commit), because GitHub cancels a run that is still waiting
+# in a group as soon as a newer one joins it, whatever cancel-in-progress says.
+# So a push to a branch, and a release, always get their own CI result.
+concurrency:
+  group: ci-${{ inputs.ref && format('release-{0}', inputs.ref) || (github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.ref, github.sha)) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # assets/libzt/win-x64/libzt.dll is a committed binary that is embedded into
+  # the Windows build. A change to it must come with a visible change here and
+  # in assets/libzt/PROVENANCE.md and release.yml.
+  LIBZT_WIN_X64_SHA256: e03f95c2acf6eedca449c7b610f2dfd4e415ea010f4ddf76b73ed31d2520cbe1
 
 jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-12-05)
+        with:
+          toolchain: stable
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  dependencies:
+    name: cargo-deny (${{ matrix.checks }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        checks:
+          - advisories
+          - bans licenses sources
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # Configuration: deny.toml in the repository root.
+      - name: Check dependencies
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check ${{ matrix.checks }}
+
+  scripts:
+    name: Installer and release scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Lint scripts/install.sh
+        shell: bash
+        run: |
+          bash -n scripts/install.sh
+          shellcheck --severity=warning scripts/install.sh scripts/tests/test_install.sh
+
+      - name: Test scripts/install.sh
+        shell: bash
+        run: bash scripts/tests/test_install.sh
+
+      - name: Test scripts/gen_update_metadata.py
+        shell: bash
+        run: python3 -B -m unittest discover -s scripts/tests -p "test_*.py" -v
+
+      - name: Verify the committed libzt.dll is the recorded one
+        shell: bash
+        run: printf '%s  %s\n' "$LIBZT_WIN_X64_SHA256" assets/libzt/win-x64/libzt.dll | sha256sum --check --strict
+
+  windows-installer:
+    name: NSIS installer compiles
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # Compiles scripts/installer.nsi around placeholder files, so a script
+      # error is found here and not half-way through a release. The result is
+      # discarded; it is not a working installer.
+      - name: Compile scripts/installer.nsi
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
+          foreach ($name in 'Glyph.exe', 'glyph-cli.exe', 'glyph-mcp.exe') {
+            Set-Content -Path "dist/stage/$name" -Value 'placeholder for the installer compile check'
+          }
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress --version 3.10
+            if ($LASTEXITCODE -ne 0) { throw "Installing NSIS failed with exit code $LASTEXITCODE" }
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          & $makensis "/DAPP_VERSION=0.0.0" scripts/installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS build failed with exit code $LASTEXITCODE" }
+
   check-and-test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -21,15 +152,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-12-05)
         with:
+          toolchain: stable
           components: clippy
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install Linux GUI & system dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -51,20 +186,25 @@ jobs:
             libfontconfig1-dev \
             pkg-config
 
-      - name: Validate scripts/install.sh syntax
-        if: matrix.os == 'ubuntu-latest'
-        run: bash -n scripts/install.sh
-
-      - name: Verify zero OpenSSL / aws-lc-sys / cmake build dependencies
+      # Quick check on this runner's own dependency tree. The same crates are
+      # banned for every release target in deny.toml.
+      - name: Verify no OpenSSL / aws-lc / cmake / nasm / libudev crates in the dependency tree
         shell: bash
         run: |
-          if cargo tree | grep -qiE "aws-lc|openssl-sys"; then
-            echo "ERROR: Forbidden aws-lc or openssl-sys dependency detected"
+          # Captured first: with `cargo tree | grep -q`, grep exiting early can
+          # break the pipe and make a real match look like "nothing found".
+          tree="$(cargo tree --locked --workspace --prefix none)"
+          found="$(printf '%s\n' "$tree" \
+            | grep -E '^(openssl|openssl-sys|openssl-src|aws-lc-rs|aws-lc-sys|aws-lc-fips-sys|cmake|nasm-rs|libudev|libudev-sys) v' \
+            | sort -u || true)"
+          if [ -n "$found" ]; then
+            echo "::error::Forbidden native build dependency detected:"
+            printf '%s\n' "$found"
             exit 1
           fi
 
       - name: Clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test full workspace (Core, SSH/SFTP, VNC, REST API, MCP, Desktop)
-        run: cargo test --workspace
+        run: cargo test --locked --workspace

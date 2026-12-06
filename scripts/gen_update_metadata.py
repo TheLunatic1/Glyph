@@ -8,6 +8,7 @@ import base64
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
+import sys
 
 
 def file_hashes(path: Path) -> tuple[str, str, int]:
@@ -70,11 +71,42 @@ def build_manifest(
 
 def build_sha256sums(paths: list[Path]) -> str:
     """Format standard two-space `<sha256>  <filename>` lines sorted by basename."""
+    names = [p.name for p in paths]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        # Two files with one basename would give SHA256SUMS.txt two different
+        # digests for the same asset name, and clients take the first match.
+        raise ValueError(f"duplicate file names in checksum list: {', '.join(duplicates)}")
     rows = []
     for p in sorted(paths, key=lambda x: x.name):
         _, sha256_hex, _ = file_hashes(p)
         rows.append(f"{sha256_hex}  {p.name}")
     return "\n".join(rows) + ("\n" if rows else "")
+
+
+def extract_version_notes(notes_text: str, version: str) -> str | None:
+    """Return the `## v<version> ...` section of a cumulative notes file, or None if absent.
+
+    The section runs from its `## ` heading to the next `## ` heading. A trailing
+    `---` separator and surrounding blank lines are dropped.
+    """
+    wanted = version.lstrip("vV")
+    section: list[str] | None = None
+    for line in notes_text.replace("\r\n", "\n").split("\n"):
+        if line.startswith("## "):
+            if section is not None:
+                break
+            words = line[3:].split()
+            if words and words[0].lstrip("vV") == wanted:
+                section = [line]
+            continue
+        if section is not None:
+            section.append(line)
+    if section is None:
+        return None
+    while section and section[-1].strip() in ("", "---"):
+        section.pop()
+    return "\n".join(section) + "\n"
 
 
 def main() -> None:
@@ -86,7 +118,27 @@ def main() -> None:
     parser.add_argument("--notes", type=Path, help="Markdown release notes file")
     parser.add_argument("--sha256-out", type=Path, help="Output path for SHA-256 summary file")
     parser.add_argument("--sha256-files", type=Path, nargs="*", default=[], help="Files to hash")
+    parser.add_argument(
+        "--release-body-out",
+        type=Path,
+        help="Write only the --version section of --notes here (for the GitHub release body)",
+    )
     args = parser.parse_args()
+
+    if args.release_body_out:
+        if not args.notes or not args.notes.is_file():
+            parser.error("--notes must name an existing file when --release-body-out is specified")
+        notes_text = args.notes.read_text(encoding="utf-8")
+        body = extract_version_notes(notes_text, args.version)
+        if body is None:
+            # A release should not fail on a notes-formatting slip; say so and use the whole file.
+            print(
+                f"warning: no '## v{args.version.lstrip('vV')}' section in {args.notes}; using the whole file",
+                file=sys.stderr,
+            )
+            body = notes_text.replace("\r\n", "\n")
+        args.release_body_out.parent.mkdir(parents=True, exist_ok=True)
+        args.release_body_out.write_text(body, encoding="utf-8", newline="\n")
 
     if args.manifest:
         if not args.primary:

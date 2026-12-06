@@ -200,11 +200,6 @@ pub fn alert_triangle<'a>(size: f32, color: Color) -> text::Text<'a> {
     icon(Icon::TriangleAlert, size, color)
 }
 
-#[allow(dead_code)]
-pub fn maximize_box<'a>(size: f32, color: Color) -> text::Text<'a> {
-    icon(Icon::Square, size, color)
-}
-
 pub fn file_text<'a>(size: f32, color: Color) -> text::Text<'a> {
     icon(Icon::FileText, size, color)
 }

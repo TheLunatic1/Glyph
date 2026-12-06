@@ -1,3 +1,89 @@
+## Unreleased
+
+> **Before you update:** update `glyph-desktop`, `glyph-cli` and `glyph-mcp` together, and every computer that uses Sync. This version writes a new sync snapshot format and, on computers without a keychain, a new key-file format that Glyph 3.0.3 cannot read (see *Changes in behaviour*).
+
+### Security
+- **AI agents (MCP) now have an access level.** **Settings → AI Agents (MCP) → Agent access** is `Off`, `Read-only` or `Full` (stored in `~/.glyph/agent_access.json`). New installations start at `Read-only`; installations that already had an MCP client set up for Glyph start at `Full`. Read-only agents can list and read, but cannot run commands, change files, start tunnels or act on containers.
+- **Agents can no longer trust a server's host key on their own.** A connection started by an agent to a server whose key Glyph has never seen is refused with the fingerprint and a request to connect once in the app; a changed key is always refused. You can allow first-use trust for agents in Settings.
+- **The agent API stops while the App Lock is on.** Every request is answered with "locked" until you unlock.
+- **The API token is replaced every time Glyph starts**, and `glyph-mcp` checks that the program on the API port knows the token before sending it. Requests from web pages (an `Origin` header) or with a non-local `Host` are refused, and `glyph-mcp` refuses a `GLYPH_API_URL` that is not on this computer.
+- **Agent reverse tunnels are limited to loopback** on both ends unless you allow more in Settings.
+- **Updates fail closed.** An update is installed only if its SHA-256 is listed in the release's `SHA256SUMS.txt` and matches, checked after the download and again just before it runs. Previously a missing checksum file meant installing without a check. This is an integrity check; releases are still not signed. `glyph-cli update` stages files in a private, randomly named directory.
+- **`install.sh` fails closed too**: no checksum, no install (`--insecure-skip-checksum` exists for the case where no checksum is published). It no longer replaces an unrelated file named `glyph`.
+- **WebDAV sync requires `https://`.** Plain `http://` is allowed for `localhost`, or after you tick **Allow an http:// address** in Settings (or set `GLYPH_SYNC_ALLOW_INSECURE_HTTP=1`), because the WebDAV password would otherwise be sent unencrypted.
+- **No more second vault key.** If the keychain is unavailable or empty, Glyph no longer creates a new key and splits your vault between two keys; it uses the existing key file or stops with an explanation and changes nothing.
+- **Fallback key file:** on computers without a keychain, the key file no longer pretends to be encrypted with a key derived from your user and host name. It is now protected by file permissions only, or by a passphrase if you set `GLYPH_VAULT_PASSPHRASE`. Changing your user or host name no longer locks you out.
+- **App Lock:** wrong passcodes are slowed down after 5 attempts (30 seconds, doubling up to 15 minutes, also across restarts), in the desktop app and `glyph-cli`. New passcodes need at least 8 characters. While locked, the tray's server list is disabled, user actions are ignored and typed passwords in open forms are cleared. The App Lock is still a screen, not encryption.
+- **Copied secrets** are removed from the clipboard after 30 seconds (if the clipboard still holds them) and are excluded from clipboard history where the OS allows it.
+- **Links from the network** (for example a tunnel's URL) are opened only if they are plain `http://` or `https://` addresses.
+- **Downloads to a local folder** clean up server-supplied file names (no path separators, `..`, drive letters or Windows device names) and ask before replacing an existing file.
+- **Remote (`-R`) tunnels** started from the Tunnels page now ask the server to listen on `127.0.0.1` unless you enter another address.
+- **The TUI's background Stats and Docker panes** no longer accept and save unknown host keys. `glyph-cli` refuses unknown and changed keys when it has no terminal to ask on, and `--trust-host` never accepts a changed key without confirmation.
+- **The bundled `libzt.dll`** is checked against its recorded SHA-256 at build time, and the copy Glyph extracts at runtime is checked before it is loaded. A `GLYPH_LIBZT_PATH` override must be an absolute path in release builds.
+- **Container IDs** that could be read as command options are rejected.
+- **Release pipeline:** a release is built only after the full CI passes for that commit; all GitHub Actions are pinned to commit hashes; build jobs have read-only access; the tag is created only after every file and `SHA256SUMS.txt` are verified; published files are never replaced. `cargo-deny` and Dependabot now watch dependencies.
+
+### Fixes
+- **A damaged vault file is no longer treated as empty** (and then overwritten). Glyph shows an error, keeps a copy of the damaged file, and offers to restore the last good backup. Every save is atomic and keeps the previous file as `glyph_vault_v3.json.bak`. A vault written by a newer Glyph is refused instead of being overwritten.
+- **The desktop app and `glyph-cli` no longer overwrite each other's changes** to the vault, and the desktop app picks up CLI changes within a few seconds.
+- **Sync now carries edits and deletions** (newest change wins per record) and includes per-server secrets. Previously it only added items that were missing, so edits never arrived and deleted items came back. Known host keys and per-server command snippets are still not synced.
+- **Connecting:** closing the Connecting dialog now cancels the attempt, and opening a server that is already connecting or connected no longer starts a second session. The connection timeout no longer runs while you read a host-key prompt.
+- **One-time codes and other keyboard-interactive prompts** are shown to you (dialog in the desktop app, prompt in `glyph-cli`) instead of being answered with your password.
+- **Classic PEM private keys** (PKCS#1, PKCS#8, SEC1, such as AWS `.pem` files) and PuTTY `.ppk` keys can be used and imported.
+- **Disconnects:** a server window now stays open when the connection drops, keeps your terminal and unsaved editor text, and offers **Reconnect**. Tunnels release their local ports when a connection drops.
+- **Unsaved remote-file edits** are no longer lost when you go back, close the window, quit, install an update, or an agent acts on the same server: Glyph asks to save, discard or cancel. **Ctrl+S** saves.
+- **A failed or cancelled upload, save or download no longer destroys the file it was replacing**; the new file is written beside it and swapped in when complete.
+- **Remote commands can no longer hang forever:** commands have a time limit and an output limit, and copy, delete and container actions now report failure when the remote command fails instead of searching the output for "error".
+- **Terminal:** search no longer crashes in a session without scrollback; programs that query the terminal (cursor position, device attributes, colours) now get answers; bracketed paste and mouse reporting work in `vim`, `tmux`, `htop` and similar; the mouse wheel scrolls full-screen programs; double- and triple-click select a word or line; combining characters and dim text are drawn; highlights stay aligned after wide characters.
+- **Session recordings** no longer corrupt characters split across chunks, record the real terminal size and resizes, and never overwrite an existing file.
+- **VNC:** Ctrl+letter keys work, the mouse wheel no longer sticks, resizing the remote desktop no longer breaks the connection, server-supplied sizes are checked, the handshake has a 20-second limit, Hextile and ZRLE encodings are supported, and updates are requested only as fast as they are drawn.
+- **`glyph-cli exec`** exits with the remote command's exit status and writes remote stderr to stderr.
+- **TUI:** the App Lock passcode is asked once, before the full-screen interface starts, instead of inside it and repeatedly.
+- **Dashboard:** CPU no longer shows the logged-in user count on some hosts; disk usage shows the `/` filesystem instead of the first row of `df`; the statistics work when your login shell is not bash-like; the dashboard shows a waiting or "unavailable" state instead of 0 %; the "shared hosting" banner is gone.
+- **Hosts and groups:** choosing an identity no longer connects as `root` because the form pre-filled it; a group's default port now applies to its hosts; the tag filter matches tags inherited from groups; deleting a server that others use as a jump host warns you and clears those references.
+- **Importers:** PuTTY `.reg` files exported by `regedit` (UTF-16) are read; CSV handles quoted fields and a byte-order mark; OpenSSH config import follows `Include`, applies wildcard `Host` defaults, ignores `Match` blocks it cannot evaluate, uses the first value like OpenSSH, links `ProxyJump` hosts, and uses your local user name instead of `root`; SSH config export quotes values; DigitalOcean and Hetzner imports fetch every page.
+- **`.glyph` import** accepts files whose entries carry both `privateKey` and `privateKeyPath`.
+- **1-click MCP setup** no longer replaces a client configuration file it cannot parse. It edits only Glyph's entry, keeps comments, and saves a backup first.
+- **Updates:** pre-release versions are ordered correctly (`rc.10` after `rc.9`); if an update fails to apply after Glyph has quit, the old version is started again and the next launch says what went wrong.
+- **ZeroTier:** a first start that timed out can be retried without restarting Glyph; sockets are no longer leaked when a connection is cancelled; storage-migration problems are reported.
+- **Errors from the vault are shown** instead of the UI reporting success; destructive actions (deleting keys, identities, groups, secrets, snippets, tunnel profiles, known hosts, turning off the App Lock, `compose down`) now ask first.
+- **Startup problems are shown in a dialog** on Windows instead of failing silently, and starting Glyph a second time brings the running window forward.
+- **Slow work** (key generation, export and import encryption, passcode hashing, local folder listing) no longer freezes the window.
+- **Activity log** is written in the background and rotated at 2 MiB (`activity.log.1`).
+
+### Changes in behaviour
+- **Agent connections to servers you have never opened in Glyph now fail** with `host_key_unknown` until you connect once in the app or allow first-use trust in **Settings → AI Agents (MCP)**.
+- **Agents on a new installation are read-only** until you choose `Full`. Running commands, writing files, tunnels and container actions are refused with `read_only` at that level.
+- **`glyph_sftp_delete` no longer deletes a non-empty directory** unless `recursive: true` is passed, and refuses `/`, `.`, paths that climb with `..` and recursive deletion of top-level directories.
+- **`glyph_execute_command`** has a time limit (default 120 s, up to 1800 s with `timeoutSeconds`) and a 1 MiB output limit, and returns `stdout`, `stderr`, `exitCode` and `timedOut` alongside `output`. Cancelling the call in your MCP client stops the remote command.
+- **Agent-opened server windows are now shown** on screen (not forced to the front) instead of running hidden.
+- **Tools that cache the API token** must re-read `~/.glyph/mcp_token` after each Glyph start. A new `glyph-mcp` needs a desktop app of the same version.
+- **Updates without a matching `SHA256SUMS.txt` entry are refused** instead of installed unchecked.
+- **WebDAV sync over `http://`** to anything other than `localhost` stops with an error until you allow it in Settings.
+- **Sync snapshots are written in a new format** that Glyph 3.0.3 cannot read (it reports a wrong password); this version still reads old snapshots. A new sync location needs a passphrase of at least 8 characters.
+- **Key file (computers without a keychain):** an existing `.vault_key.bin` is converted to a new format the first time it is used, and the original is kept as `.vault_key.bin.v1.bak`. Glyph 3.0.3 cannot read the converted file.
+- **Remote (`-R`) tunnels saved by earlier versions** now listen on the server's `127.0.0.1` instead of `0.0.0.0`. To expose one publicly again, enter `0.0.0.0` in **Server listens on** and save the rule.
+- **Terminal shortcuts:** **Ctrl+C** copies only while text is selected and otherwise interrupts; a plain right-click copies and no longer pastes (use **Shift+Right-click**, **Shift+Insert** or **Ctrl+Shift+V**); in full-screen programs plain **Ctrl+V** and **Ctrl+F** go to the program. A multi-line paste into a program without bracketed paste, or any multi-line paste while Broadcast is on, asks first. Broadcast is now a list with an on-screen banner.
+- **The UDP option on the Tunnels page is gone**; it never did anything, and tunnels are TCP.
+- **New App Lock passcodes need at least 8 characters** (existing shorter passcodes still work). The setting is now called **App Lock** throughout the app and `glyph-cli`.
+- **New settings in Settings → Interface & Mode:** turn off the startup update check and the download of operating-system icons (stored in `desktop_prefs.json`).
+- **New environment variables:** `GLYPH_VAULT_PASSPHRASE` (protects the fallback key file), `GLYPH_VAULT_ALLOW_NEW_KEY=1` (start over with a new key when the old one is lost), `GLYPH_SYNC_ALLOW_INSECURE_HTTP=1`.
+- **Host form:** Username and Port may be left empty to take them from the identity or group. Hosts imported from an OpenSSH config without a `User` get your local login name instead of `root`.
+- **SFTP:** at most three transfers run at once per window; the rest wait in the queue. Transfers in progress appear on the server as hidden `.<name>.glyph-part-<id>` files.
+- **Windows installer:** no longer force-closes every `Glyph.exe`, `glyph-cli.exe` and `glyph-mcp.exe` on the computer, and no longer deletes every `*.dll`, `*.pak`, `*.dat` and `*.bin` file (or the whole `resources` folder) in the folder you choose. The files of Glyph v2 are removed by name, and only when that folder holds a Glyph v2 install. A silent install does not close a running Glyph; an interactive one tells you what will be disconnected and lets you cancel.
+- **TUI:** stopping or restarting a container asks you to press `y`.
+- **`glyph-cli connect`** exits with an error when the connection drops.
+- **CI check names changed** ("Security Guard" is now "Known-indicator tripwire"; new rustfmt, cargo-deny, script and installer jobs).
+
+### Not changed yet
+- The App Lock does not encrypt the vault; the vault key is not derived from the passcode.
+- Host names, user names, environment variables and port-knocking sequences in the vault file are not encrypted.
+- `.glyph` exports still contain server entries only and are not a full backup.
+- Releases are not code-signed and the checksum file is not signed.
+- Terminal output from quick terminals (local shell, serial, Telnet) and VNC still has no backpressure.
+
+---
+
 ## v3.0.3 — Desktop GUI + Optional Terminal CLI / Interactive TUI (`glyph-cli`) & Linux Terminal Installer
 
 > **Desktop GUI remains the default experience** (`Glyph.exe` / `Glyph.app` / `glyph-desktop`), now paired with a standalone **Terminal CLI & TUI (`glyph-cli`)** so you can freely use the GUI, the Terminal TUI, or both side-by-side!
@@ -19,7 +105,7 @@
     - `glyph-cli tunnel <target> -L/-R/-D`, `glyph-cli docker <target> ps|start|stop|restart|logs|inspect|compose`
     - `glyph-cli import ssh-config|vault`, `glyph-cli export`, `glyph-cli keys`, `glyph-cli known-hosts`, `glyph-cli zerotier`, `glyph-cli mcp status|install`
 - **Terminal-Native Lifecycle (`scripts/install.sh` + `glyph-cli update`):**
-  - `glyph-cli update [--check]` verifies **SHA-256** against `SHA256SUMS.txt` and upgrades `glyph-cli` (plus any installed Desktop/MCP binaries) atomically in-place.
+  - `glyph-cli update [--check]` compares the download's **SHA-256** with the release's `SHA256SUMS.txt` (an integrity check, not a signature) and replaces `glyph-cli` (plus any installed Desktop/MCP binaries) in place.
   - `glyph-cli desktop install [--appimage]`, `glyph-cli gui`, `glyph-cli mode [gui|tui]`, and `glyph-cli uninstall [--desktop|--all]` let you manage everything from either interface.
 
 ---
@@ -30,7 +116,8 @@
 
 ### What's New & Fixed
 - **Built-in, Clientless ZeroTier Support (`libzt`):**
-  - Restores full embedded ZeroTier virtual networking across **Windows (`x64`)**, **macOS Universal (`arm64` + `x64`)**, and **Linux (`x64`)** — connect directly to private ZeroTier hosts (e.g. `10.x.x.x`) with **zero** OS-level ZeroTier One installation and **zero** admin/TUN/TAP driver privileges required.
+  - Uses ZeroTier's C++ `libzt` library, embedded in the binaries (a prebuilt DLL on Windows, built from source in the release workflow for macOS and Linux; see `assets/libzt/PROVENANCE.md`).
+  - Restores embedded ZeroTier virtual networking across **Windows (`x64`)**, **macOS Universal (`arm64` + `x64`)**, and **Linux (`x64`)** — connect directly to private ZeroTier hosts (e.g. `10.x.x.x`) with **zero** OS-level ZeroTier One installation and **zero** admin/TUN/TAP driver privileges required.
   - Replaces the temporary `v3.0.0`/`v3.0.1` system-routing fallback across SSH, SFTP, Tunnels, Docker/Compose, VNC-over-SSH, Port Knocking, Bastion/`ProxyJump` hops, and `glyph-mcp` (`glyph_connect_server`).
 - **Seamless Glyph v2 Identity & Authorization Migration:**
   - Automatically migrates existing Glyph v2 `zt_node` identities, network memberships (`networks.d`), and peer caches (`peers.d`) into Glyph v3 on first connect so already-authorized nodes connect immediately without re-authorizing in ZeroTier Central.
@@ -60,24 +147,26 @@
 
 ---
 
-## v3.0.0 — Pure Rust Rewrite, Full Termius Parity, Native Auto-Updater & 36-Tool Visual MCP
+## v3.0.0 — Rust Rewrite, Native Auto-Updater & 36-Tool Visual MCP
 
-> **Upgrading from Glyph v2 (Electron)?** Glyph **v3.0.0** is now available as a **100% Pure Rust** native application — smaller binary size, instant startup, native GPU terminal rendering, full `.glyph` vault & SSH key compatibility, and an interactive **in-app auto-updater**. Click **Download & Install** in your update prompt or install [`Glyph-Setup-3.0.0.exe`](https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.0) directly.
+> **Upgrading from Glyph v2 (Electron)?** Glyph **v3.0.0** is a rewrite in Rust with no Node.js or Chromium runtime: a UI drawn by `iced` (GPU-rendered through `wgpu` where a compatible adapter is available), `.glyph` server export/import, and an interactive **in-app updater**. Click **Download & Install** in your update prompt or install [`Glyph-Setup-3.0.0.exe`](https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.0) directly.
+>
+> *Wording corrected after release: these notes originally described v3.0.0 as written entirely in Rust, called its MCP tools audited and its sync zero-knowledge, and compared it with another product. None of those statements was supported; see the README for what is and is not Rust and [`SECURITY.md`](SECURITY.md) for the security posture.*
 
 ### Highlights
-- **100% Pure Rust Desktop & Engine:** Rebuilt from the ground up with `iced`, `alacritty_terminal`, `russh` (`ring`), and `axum` — zero Node.js, zero Chromium, and zero CMake/OpenSSL build dependencies across Windows, macOS Universal (`arm64` + `x64`), and Linux.
+- **Rust Desktop & Engine:** Rebuilt from the ground up with `iced`, `alacritty_terminal`, `russh` (`ring`), and `axum` — no Node.js, no Chromium and no OpenSSL across Windows, macOS Universal (`arm64` + `x64`), and Linux. (`ring` itself contains C and assembly.)
 - **Native In-App Auto-Updater + v2 Upgrade Bridge:**
-  - Silent startup release check + manual check under **Settings -> Updates**, live top notification banner, formatted release notes dialog, streaming progress bar (`%` and speed), and **SHA-256** verification against `SHA256SUMS.txt`.
+  - Silent startup release check + manual check under **Settings -> Updates**, live top notification banner, formatted release notes dialog, streaming progress bar (`%` and speed), and a **SHA-256** integrity check of the download against the release's `SHA256SUMS.txt`.
   - One-click **Restart & Install** across Windows (NSIS `Glyph-Setup`, standalone `.exe`, `.zip` bundle), Linux (`.AppImage` and `.tar.gz`), and macOS (Universal `.app` `.zip` and `.dmg`).
   - Publishes `latest.yml`, `latest-mac.yml`, and `latest-linux.yml` manifests so legacy Electron v2.7.6 users automatically receive update notifications and can upgrade directly to Rust v3.0.0.
   - **macOS Universal Gatekeeper note:** Ad-hoc signed without paid Apple notarization — drag `Glyph.app` to `/Applications`, then open via **System Settings -> Privacy & Security -> Open Anyway** or `xattr -cr /Applications/Glyph.app`.
-- **Full Visual Parity + Termius-Grade Terminal & Connectivity:**
+- **v2 Look and Feel, Terminal & Connectivity:**
   - Bundled **IBM Plex Sans/Mono** typography, **Lucide** icon font, crisp frameless window controls, animated splash screen, and automatic distro OS icons (including Oracle Linux `ol`).
   - Split terminal panes, Broadcast Input (`Window Tabs` / `All Windows`), regex keyword highlighting, and asciinema v2 `.cast` + `.log` session recording.
   - Local Shell (`pwsh` / `bash` / `zsh`), Serial/UART, Telnet, Remote forwarding (`-R`), Dynamic SOCKS5 proxies (`-D`), SSH Agent Forwarding (`-A`), and TCP/UDP Port Knocking.
   - Nested Host Groups with cascading inheritance, reusable Credentials & Identities, Snippet Packages with `{{var}}` templates, multi-host group execution, and OpenSSH/PuTTY/CSV/DigitalOcean/Hetzner/Tailscale importers.
-  - Dual-pane SFTP (`Remote <-> Local` and direct `Remote <-> Peer Server` streaming) with cancellable transfer queue, Docker/Podman + Compose manager, pure-Rust RFB 3.8 VNC-over-SSH viewer, Argon2id Master Lock, and Zero-Knowledge E2EE folder/WebDAV sync.
-- **36 Security-Audited MCP Tools with Live UI Visualization:**
+  - Dual-pane SFTP (`Remote <-> Local` and direct `Remote <-> Peer Server` streaming) with cancellable transfer queue, Docker/Podman + Compose manager, RFB 3.8 VNC-over-SSH viewer, Master Passcode lock, and encrypted vault-snapshot sync to a folder or WebDAV.
+- **36 MCP Tools with Live UI Visualization:**
   - Native standalone `glyph-mcp` binary with non-blocking Windows auto-launch of `glyph-desktop` onto your active desktop.
   - Live `AI Agent` terminal tab, live SFTP editor & directory refreshes, Dashboard telemetry sync, Tunnel direction switching, Container Logs/Inspect sub-tabs & Compose output, Group broadcast execution, and VNC tab control — while deliberately excluding secret decryption, private key export, destructive host deletion, and root filesystem deletion.
 

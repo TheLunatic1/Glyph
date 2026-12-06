@@ -11,6 +11,9 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 directories.workspace = true
+rand.workspace = true
+sha2.workspace = true
+hmac.workspace = true
 
 [dev-dependencies]
 glyph-core = { path = "../glyph-core" }
