@@ -337,6 +337,6 @@ cargo build --workspace --release
 
 ## Contributing & License
 
-Contributions, bug reports, and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`AGENTS.md`](AGENTS.md). Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
+Contributions, bug reports, and pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`AGENTS.md`](AGENTS.md). Report security issues privately through [GitHub's private vulnerability reporting](https://github.com/TheLunatic1/Glyph/security/advisories/new), not in public issues; see [`SECURITY.md`](SECURITY.md).
 
 Glyph is licensed under the [Apache License 2.0](LICENSE); see [`NOTICE`](NOTICE). Bundled third-party components (the ZeroTier `libzt` library and the code inside it, the IBM Plex fonts, the Lucide icon font) are under their own licences, listed in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). The release downloads do not yet include these licence files.
