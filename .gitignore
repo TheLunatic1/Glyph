@@ -11,15 +11,12 @@ release/
 zt_storage/
 
 # Environment files
-.env
-.env.*
 !.env.example
 
 # Logs
 *.log
 
 # Editor directories and files
-.vscode/
 .idea/
 *.suo
 *.ntvs*
@@ -30,3 +27,5 @@ zt_storage/
 # OS metadata
 .DS_Store
 Thumbs.db
+config.bat
+node_modules
