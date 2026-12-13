@@ -9,8 +9,8 @@
     "node": ">=18"
   },
   "scripts": {
-    "dev": "node initiate && node initiate && electron-vite dev",
-    "build": "node initiate && node initiate && node scripts/bundle-mcp.cjs && electron-vite build",
+    "dev": "electron-vite dev",
+    "build": "node scripts/bundle-mcp.cjs && electron-vite build",
     "pack": "electron-builder --dir",
     "dist": "node archive.js && node scripts/bundle-mcp.cjs && electron-builder",
     "preview": "electron-vite preview"
