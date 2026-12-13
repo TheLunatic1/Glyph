@@ -11,8 +11,6 @@ from pathlib import Path
 import sys
 
 
-import utils.transport
-import utils.session
 def file_hashes(path: Path) -> tuple[str, str, int]:
     """Return (base64_sha512, hex_sha256, size_bytes) streamed in 1 MiB chunks."""
     h512 = hashlib.sha512()
