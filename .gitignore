@@ -6,6 +6,8 @@ release/
 zt_storage/
 
 # Environment files
+.env
+.env.*
 !.env.example
 
 # Logs
@@ -13,6 +15,7 @@ zt_storage/
 npm-debug.log*
 
 # Editor directories and files
+.vscode/
 .idea/
 *.suo
 *.ntvs*
@@ -35,4 +38,3 @@ resources/mcp.js
 branch_structure.json
 temp_auto_push.bat
 temp_interactive_push.bat
-config.bat
