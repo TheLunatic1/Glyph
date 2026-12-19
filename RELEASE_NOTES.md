@@ -1,4 +1,4 @@
-## Unreleased
+## v3.0.5 — Server Sharing, MCP Setup & Linux Compatibility Fixes
 
 ### Security
 - **Updated `serde_json` (1.0.157) and `p521` (0.14.1)** to the versions that fix RUSTSEC-2026-0649, -0650, -0659 and -0662.
