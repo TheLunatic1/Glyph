@@ -60,6 +60,10 @@ env:
   APPIMAGE_RUNTIME_VERSION: '20251108'
   APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d # runtime-x86_64
   NSIS_CHOCO_VERSION: '3.10' # only used if the runner image has no NSIS
+  # Newest C library the Linux files may need. The build fails if a file needs
+  # more. The release text states these numbers and the website reads them there.
+  LINUX_GLIBC: '2.35' # the programs: Ubuntu 22.04, Debian 12 and newer
+  LINUX_ZEROTIER_GLIBC: '2.38' # the embedded libzt: Ubuntu 24.04, Debian 13 and newer
 
 jobs:
   prepare:
@@ -207,7 +211,10 @@ jobs:
             name: windows
           - os: macos-latest
             name: macos
-          - os: ubuntu-latest
+          # Not ubuntu-latest: a program built on a new Ubuntu does not start on
+          # older Linux systems. When GitHub retires this image, pick the oldest
+          # one available and see LINUX_GLIBC above.
+          - os: ubuntu-24.04
             name: linux
     env:
       # Validated by the prepare job (vMAJOR.MINOR.PATCH[-pre]).
@@ -230,7 +237,7 @@ jobs:
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install Linux GUI dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
           sudo apt-get update
@@ -533,7 +540,7 @@ jobs:
 
       # ------------------------------------------------------------------- Linux
       - name: Build & Package Linux (.tar.gz + .AppImage + Metadata)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
           set -euo pipefail
@@ -559,9 +566,12 @@ jobs:
           cmake --build "$RUNNER_TEMP/libzt-linux" --target zt-shared -j 4
           ZT_SO="$RUNNER_TEMP/libzt-linux/lib/libzt.so"
           strip --strip-unneeded "$ZT_SO" || true
+          python3 scripts/check_linux_glibc.py --max "$LINUX_ZEROTIER_GLIBC" "$ZT_SO"
 
           GLYPH_LIBZT_EMBED_PATH="$ZT_SO" cargo test --locked -p glyph-core embedded_libzt_loads_and_generates_offline_identity
           GLYPH_LIBZT_EMBED_PATH="$ZT_SO" cargo build --locked --workspace --release
+          python3 scripts/check_linux_glibc.py --max "$LINUX_GLIBC" \
+            target/release/glyph-desktop target/release/glyph-mcp target/release/glyph-cli
           mkdir -p dist/tarball dist/cli-tarball dist/AppDir/usr/bin
           cp target/release/glyph-desktop target/release/glyph-mcp target/release/glyph-cli assets/logo.png dist/tarball/
           tar -czf "dist/Glyph-$TAG-linux-x64.tar.gz" -C dist/tarball .
@@ -794,7 +804,8 @@ jobs:
 
           # Release body: this version's section of RELEASE_NOTES.md only.
           python3 scripts/gen_update_metadata.py \
-            --version "$VER" --notes RELEASE_NOTES.md --release-body-out "$RUNNER_TEMP/release-body.md"
+            --version "$VER" --notes RELEASE_NOTES.md --release-body-out "$RUNNER_TEMP/release-body.md" \
+            --linux-glibc "$LINUX_GLIBC" --linux-zerotier-glibc "$LINUX_ZEROTIER_GLIBC"
 
           create_flags=(--draft --title "$TAG" --notes-file "$RUNNER_TEMP/release-body.md" --generate-notes)
           if [ "$TAG_EXISTS" = "true" ]; then
@@ -840,3 +851,24 @@ jobs:
           gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
             -F draft=false -F "prerelease=$prerelease" -f "make_latest=$make_latest" \
             --jq '"Published " + .html_url'
+
+  website:
+    name: Refresh the website
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # Optional. The site reads new releases from GitHub by itself; a deploy also
+      # refreshes the copy it falls back to. Save the site's deploy hook address
+      # (Render: Settings > Deploy Hook) as the secret RENDER_DEPLOY_HOOK_URL.
+      - name: Ask Render to deploy the site again
+        shell: bash
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "RENDER_DEPLOY_HOOK_URL is not set; nothing to do."
+          elif ! curl --proto '=https' -fsS -m 60 -o /dev/null -X POST "$HOOK" 2>/dev/null; then
+            echo "::warning::The website could not be refreshed. The release itself is fine."
+          fi

@@ -95,6 +95,21 @@ class ReleaseBodyCli(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(out.read_text(encoding="utf-8"), "## v3.0.2 — Second\n\n- b\n")
 
+    def test_states_the_linux_requirement_below_the_heading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "NOTES.md"
+            out = Path(tmp) / "body.md"
+            notes.write_text(NOTES, encoding="utf-8")
+            res = self.run_script(
+                "--version", "3.0.2", "--notes", str(notes), "--release-body-out", str(out),
+                "--linux-glibc", "2.35", "--linux-zerotier-glibc", "2.38",
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            lines = out.read_text(encoding="utf-8").split("\n")
+            self.assertEqual(lines[0], "## v3.0.2 \u2014 Second")
+            self.assertRegex(lines[2], r"^\*\*Linux:\*\* .*glibc 2\.35 .*glibc 2\.38 ")
+            self.assertEqual(lines[3:], ["", "- b", ""])
+
     def test_falls_back_to_whole_file_with_a_warning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             notes = Path(tmp) / "NOTES.md"

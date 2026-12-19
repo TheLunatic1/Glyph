@@ -100,7 +100,7 @@ jobs:
         shell: bash
         run: bash scripts/tests/test_install.sh
 
-      - name: Test scripts/gen_update_metadata.py
+      - name: Test the release scripts
         shell: bash
         run: python3 -B -m unittest discover -s scripts/tests -p "test_*.py" -v
 
@@ -148,7 +148,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The same Ubuntu that release.yml builds on (see the matrix there).
+        os: [ubuntu-24.04, windows-latest, macos-latest]
 
     steps:
       - name: Checkout repository
@@ -165,9 +166,12 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Build scripts compiled on a newer system do not run on an older one.
+          key: ${{ matrix.os }}
 
       - name: Install Linux GUI & system dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y \

@@ -25,8 +25,9 @@ Glyph/
 │   ├── install.sh            # Linux/macOS installer (fails closed on checksums)
 │   ├── installer.nsi         # NSIS Windows installer
 │   ├── gen_update_metadata.py # latest*.yml manifests and the per-version release body
+│   ├── check_linux_glibc.py  # Fails the release if a Linux file needs a newer glibc than LINUX_GLIBC in release.yml
 │   ├── legacy-mcp-shim.cjs   # Bridge for MCP configs written by Glyph v2
-│   └── tests/                # test_install.sh, test_gen_update_metadata.py (run by ci.yml)
+│   └── tests/                # test_install.sh, test_gen_update_metadata.py, test_check_linux_glibc.py (run by ci.yml)
 ├── website/                  # Marketing page: static HTML/CSS/JS in public/, no build step (see website/README.md)
 ├── render.yaml               # Render static-site settings and security headers for website/public
 ├── deny.toml                 # cargo-deny: advisories, licence allow-list, banned crates, crates.io only

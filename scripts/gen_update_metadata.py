@@ -109,6 +109,21 @@ def extract_version_notes(notes_text: str, version: str) -> str | None:
     return "\n".join(section) + "\n"
 
 
+def add_linux_requirement(body: str, glibc: str, zerotier_glibc: str) -> str:
+    """Insert a line saying what the Linux files need, below the `## ` heading.
+
+    The website reads the first `glibc <number>` in this line (website/public/site.js).
+    """
+    line = (
+        f"**Linux:** the desktop app and command line need glibc {glibc} or newer. "
+        f"Built-in ZeroTier needs glibc {zerotier_glibc} or newer. `ldd --version` shows yours."
+    )
+    heading, _, rest = body.partition("\n")
+    if not heading.startswith("## "):
+        return f"{line}\n\n{body}"
+    return f"{heading}\n\n{line}\n\n{rest.lstrip(chr(10))}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, help="Output path for latest*.yml")
@@ -123,7 +138,12 @@ def main() -> None:
         type=Path,
         help="Write only the --version section of --notes here (for the GitHub release body)",
     )
+    parser.add_argument("--linux-glibc", help="glibc the Linux programs need; stated in the release body")
+    parser.add_argument("--linux-zerotier-glibc", help="glibc the embedded libzt needs")
     args = parser.parse_args()
+
+    if bool(args.linux_glibc) != bool(args.linux_zerotier_glibc):
+        parser.error("--linux-glibc and --linux-zerotier-glibc go together")
 
     if args.release_body_out:
         if not args.notes or not args.notes.is_file():
@@ -137,6 +157,8 @@ def main() -> None:
                 file=sys.stderr,
             )
             body = notes_text.replace("\r\n", "\n")
+        if args.linux_glibc:
+            body = add_linux_requirement(body, args.linux_glibc, args.linux_zerotier_glibc)
         args.release_body_out.parent.mkdir(parents=True, exist_ok=True)
         args.release_body_out.write_text(body, encoding="utf-8", newline="\n")
 

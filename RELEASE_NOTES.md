@@ -4,6 +4,7 @@
 - **Updated `serde_json` (1.0.157) and `p521` (0.14.1)** to the versions that fix RUSTSEC-2026-0649, -0650, -0659 and -0662.
 
 ### Fixes
+- **The Linux desktop app starts on older systems again.** The 3.0.4 desktop app needed glibc 2.43, so it did not start on Ubuntu 24.04, Debian 13 or Linux Mint 22. Linux files are now built on Ubuntu 24.04 and need glibc 2.35 or newer; the release stops if a file needs more. Built-in ZeroTier needs glibc 2.38.
 - **A server shared as a `.glyph` file no longer arrives asking for an SSH key.** If a password server still had an old key attached, the importing computer stopped at the missing key and never tried the password. A server set to **Password (or Auto-Detect)** now signs in with its password first; an attached key is tried after it, and is skipped if it is missing or unreadable. Servers imported by earlier versions work without being edited. Servers that rely on their attached key keep working, and a server that is set to use a key still reports a missing key.
 - **Exports carry the login a server really uses:** username, port, password and jump host are filled in from its identity and groups. Previously a password stored in an identity was left out.
 - **Imports remove links that lead nowhere** (keys, identities, groups and jump hosts that are not in your vault), connect servers to jump hosts in the same file, and list what each server still needs.
