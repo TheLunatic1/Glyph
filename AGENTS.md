@@ -27,6 +27,8 @@ Glyph/
 │   ├── gen_update_metadata.py # latest*.yml manifests and the per-version release body
 │   ├── legacy-mcp-shim.cjs   # Bridge for MCP configs written by Glyph v2
 │   └── tests/                # test_install.sh, test_gen_update_metadata.py (run by ci.yml)
+├── website/                  # Marketing page: static HTML/CSS/JS in public/, no build step (see website/README.md)
+├── render.yaml               # Render static-site settings and security headers for website/public
 ├── deny.toml                 # cargo-deny: advisories, licence allow-list, banned crates, crates.io only
 ├── SECURITY.md               # Reporting, threat model, past-incident advisory
 ├── THIRD-PARTY-NOTICES.md    # libzt, fonts, icons

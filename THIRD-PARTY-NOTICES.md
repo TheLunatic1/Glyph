@@ -68,6 +68,7 @@ The full notices for libnatpmp, MiniUPnPc and LZ4 are not reproduced here yet; t
 - **Upstream:** <https://github.com/IBM/plex>
 - **Copyright:** the font files state "Copyright 2018 IBM Corp. All rights reserved." IBM Plex is a trademark of IBM Corp.
 - **Licence:** SIL Open Font License, Version 1.1, as stated in the font files themselves: "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: http://scripts.sil.org/OFL". The fonts are used unmodified. The licence text is not yet committed alongside the fonts.
+- **Website:** [`website/public/fonts/`](website/public/fonts/) holds unmodified WOFF2 files of the same families from IBM's `@ibm/plex-sans` 2.0.0 and `@ibm/plex-mono` 2.5.0 packages, with the licence text. They are not part of the app.
 
 ## Lucide icons
 
