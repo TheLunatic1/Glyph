@@ -9,8 +9,8 @@ use crate::theme::{
 use crate::ui::icons;
 use crate::ui::os_logo::{os_display_name, os_logo};
 use glyph_core::models::{
-    format_env_vars, format_port_knock, parse_env_vars, parse_port_knock, AuthMethod, HostGroup,
-    IdentitySummary, ServerConfigInput, ServerSummary, SshKeySummary,
+    effective_auth_method, format_env_vars, format_port_knock, parse_env_vars, parse_port_knock,
+    AuthMethod, HostGroup, IdentitySummary, ServerConfigInput, ServerSummary, SshKeySummary,
 };
 use iced::widget::{
     button, checkbox, column, container, image, pick_list, row, scrollable, space, text, text_input,
@@ -136,7 +136,23 @@ impl Default for ServerFormState {
 }
 
 impl ServerFormState {
-    pub fn from_summary(s: &ServerSummary) -> Self {
+    /// `ssh_keys` are the keys in the vault. A `Password` host that has no password and
+    /// relies on an attached key is shown with the method it really uses, and one with a
+    /// link to a key that no longer exists loses that link.
+    pub fn from_summary(s: &ServerSummary, ssh_keys: &[SshKeySummary]) -> Self {
+        let mut s = s.clone();
+        if s.auth_method == AuthMethod::Password {
+            s.ssh_key_id = s
+                .ssh_key_id
+                .filter(|id| ssh_keys.iter().any(|k| &k.id == id));
+            if !s.has_password {
+                if s.ssh_key_id.is_some() {
+                    s.auth_method = AuthMethod::VaultKey;
+                } else if !s.private_key_path.is_empty() {
+                    s.auth_method = AuthMethod::KeyFile;
+                }
+            }
+        }
         let env_str = format_env_vars(&s.env_vars);
         let knock_str = format_port_knock(&s.port_knock);
         let has_adv = s.ssh_key_id.is_some()
@@ -181,6 +197,40 @@ impl ServerFormState {
             port_knock: knock_str,
             show_advanced: has_adv,
             error: None,
+        }
+    }
+
+    pub fn set_auth_method(&mut self, method: AuthMethod) {
+        self.auth_method = method;
+        match method {
+            // A key left attached would be saved without being visible in the method.
+            AuthMethod::Password => {
+                self.ssh_key_id = None;
+                self.private_key_path.clear();
+                self.passphrase.clear();
+            }
+            AuthMethod::VaultKey | AuthMethod::KeyFile => self.show_advanced = true,
+            AuthMethod::Agent => {}
+        }
+    }
+
+    pub fn set_vault_key(&mut self, id: Option<String>) {
+        self.ssh_key_id = id;
+        if self.ssh_key_id.is_some() {
+            self.auth_method = AuthMethod::VaultKey;
+        }
+    }
+
+    pub fn set_key_path(&mut self, path: String) {
+        self.private_key_path = path;
+        // The method follows the only key there is, so the form shows what will be used.
+        if self.ssh_key_id.is_none() {
+            let has_path = !self.private_key_path.trim().is_empty();
+            match self.auth_method {
+                AuthMethod::Password if has_path => self.auth_method = AuthMethod::KeyFile,
+                AuthMethod::KeyFile if !has_path => self.auth_method = AuthMethod::Password,
+                _ => {}
+            }
         }
     }
 
@@ -1044,7 +1094,7 @@ pub fn view<'a>(
         for chunk in filtered.chunks(cols) {
             let mut r = row![].spacing(14).width(Length::Fill);
             for srv in chunk {
-                r = r.push(view_server_card(srv, groups, identities));
+                r = r.push(view_server_card(srv, groups, identities, ssh_keys));
             }
             for _ in chunk.len()..cols {
                 r = r.push(space().width(Length::Fill));
@@ -1356,6 +1406,14 @@ fn view_server_form<'a>(
                 label: format!("{} ({})", k.name, k.algorithm),
             });
         }
+        if let Some(id) = &f.ssh_key_id {
+            if !ssh_keys.iter().any(|k| &k.id == id) {
+                key_options.push(VaultKeyPick {
+                    id: Some(id.clone()),
+                    label: "Missing key (not in this vault)".to_string(),
+                });
+            }
+        }
         let selected_key = key_options
             .iter()
             .find(|o| o.id == f.ssh_key_id)
@@ -1605,6 +1663,7 @@ fn view_server_card<'a>(
     s: &'a ServerSummary,
     groups: &'a [HostGroup],
     identities: &'a [IdentitySummary],
+    ssh_keys: &'a [SshKeySummary],
 ) -> Element<'a, ManagerMsg> {
     let raw_title = if s.name.is_empty() { &s.host } else { &s.name };
     let title = truncate_ellipsis(raw_title, 22);
@@ -1695,7 +1754,10 @@ fn view_server_card<'a>(
                 )),
         );
     }
-    if s.auth_method == AuthMethod::VaultKey || !s.private_key_path.is_empty() {
+    let method = effective_auth_method(s, groups, identities, |id| {
+        ssh_keys.iter().any(|k| k.id == id)
+    });
+    if matches!(method, AuthMethod::VaultKey | AuthMethod::KeyFile) {
         badges = badges.push(
             container(text("KEY").size(10).font(FONT_UI_BOLD).color(BRAND_300))
                 .padding([2, 6])
@@ -1813,6 +1875,76 @@ mod tests {
             host: host.to_string(),
             ..Default::default()
         }
+    }
+
+    fn saved(
+        method: AuthMethod,
+        has_password: bool,
+        key: Option<&str>,
+        path: &str,
+    ) -> ServerSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": "a", "name": "srv", "host": "10.0.0.1", "username": "ops", "port": 22,
+            "os": null, "zerotier": "", "privateKeyPath": path, "authMethod": method,
+            "sshKeyId": key, "proxyJumpId": null, "tags": [], "hasPassword": has_password,
+        }))
+        .expect("server summary")
+    }
+
+    fn vault_key(id: &str) -> SshKeySummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": "k", "algorithm": "ed25519", "publicKeyOpenssh": "",
+            "fingerprintSha256": "", "hasPassphrase": false, "createdAt": "",
+        }))
+        .expect("key summary")
+    }
+
+    #[test]
+    fn choosing_password_removes_the_attached_key() {
+        let mut f = form("10.0.0.5");
+        f.set_vault_key(Some("k1".into()));
+        f.set_key_path("/keys/id".into());
+        assert_eq!(f.auth_method, AuthMethod::VaultKey);
+        f.set_auth_method(AuthMethod::Password);
+        let input = f.to_input(&[]).expect("valid");
+        assert_eq!(input.auth_method, AuthMethod::Password);
+        assert_eq!(input.ssh_key_id, None);
+        assert_eq!(input.private_key_path, "");
+    }
+
+    #[test]
+    fn entering_a_key_path_selects_the_key_file_method() {
+        let mut f = form("10.0.0.5");
+        f.set_key_path("/keys/id".into());
+        assert_eq!(f.auth_method, AuthMethod::KeyFile);
+        f.set_key_path(String::new());
+        assert_eq!(f.auth_method, AuthMethod::Password);
+    }
+
+    #[test]
+    fn edit_form_shows_the_method_that_is_really_used() {
+        use AuthMethod::{KeyFile, Password, VaultKey};
+        let keys = [vault_key("k1")];
+        let shown = |s: ServerSummary| {
+            let f = ServerFormState::from_summary(&s, &keys);
+            (f.auth_method, f.ssh_key_id)
+        };
+        let k1 = || Some("k1".to_string());
+        assert_eq!(shown(saved(Password, true, None, "/k")), (Password, None));
+        assert_eq!(shown(saved(Password, false, None, "/k")), (KeyFile, None));
+        assert_eq!(
+            shown(saved(Password, false, Some("k1"), "")),
+            (VaultKey, k1())
+        );
+        assert_eq!(
+            shown(saved(Password, true, Some("gone"), "")),
+            (Password, None)
+        );
+        // A key server keeps its link, so the form can say that the key is missing.
+        assert_eq!(
+            shown(saved(VaultKey, false, Some("gone"), "")),
+            (VaultKey, Some("gone".to_string()))
+        );
     }
 
     #[test]

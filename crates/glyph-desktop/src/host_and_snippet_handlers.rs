@@ -15,7 +15,7 @@ use glyph_core::importers::{
     add_imported_servers, decode_text_bytes, export_ssh_config, parse_putty_or_csv,
     parse_ssh_config_file,
 };
-use glyph_core::models::{HostGroup, IdentityInput};
+use glyph_core::models::{AuthMethod, HostGroup, IdentityInput};
 use glyph_core::ssh::{HostKeyPrompt, SessionEvent, SshSession};
 use glyph_core::vault::{extract_template_vars, render_template_cmd};
 use iced::window;
@@ -134,6 +134,14 @@ impl GlyphApp {
                         st.password.clear();
                         st.ssh_key_id = ident.ssh_key_id;
                         st.private_key_path = ident.private_key_path;
+                        // Without a password the attached key is what signs in.
+                        if st.auth_method == AuthMethod::Password && !ident.has_password {
+                            if st.ssh_key_id.is_some() {
+                                st.auth_method = AuthMethod::VaultKey;
+                            } else if !st.private_key_path.is_empty() {
+                                st.auth_method = AuthMethod::KeyFile;
+                            }
+                        }
                         st.passphrase.clear();
                         st.status = None;
                         st.error = None;
@@ -164,6 +172,14 @@ impl GlyphApp {
             HostModalMsg::IdentityAuthMethod(a) => {
                 if let Some(HostModal::Identities(st)) = &mut self.host_modal {
                     st.auth_method = a;
+                    // The form only shows the fields of the chosen method; a key of
+                    // another method would stay attached without being visible.
+                    if a != AuthMethod::VaultKey {
+                        st.ssh_key_id = None;
+                    }
+                    if a != AuthMethod::KeyFile {
+                        st.private_key_path.clear();
+                    }
                 }
                 iced::Task::none()
             }

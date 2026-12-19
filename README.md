@@ -43,11 +43,12 @@
 ### SSH, Host Management & Authentication
 - **Host Groups, Tags & Reusable Identities:** Organize servers into collapsible nested host groups with cascading identity, jump-host, default port, and tag inheritance. A host whose Username or Port is left empty takes it from its identity or group, and the form shows which value will be used.
 - **SSH Authentication:** Connect via Vault-managed **Ed25519 / RSA-4096 / ECDSA-P256** keys, external private key files (OpenSSH format, and classic PEM keys such as PKCS#1, PKCS#8 and SEC1, for example AWS `.pem` files), passwords, system **SSH Agent** (`openssh-ssh-agent` / Pageant / `SSH_AUTH_SOCK`), **ProxyJump**, **SSH Agent Forwarding (`-A`)**, configurable keepalive, custom environment variables, startup commands, and **TCP/UDP Port Knocking**.
+- **Password servers with a key attached:** A server set to **Password (or Auto-Detect)** signs in with its password first and then tries an attached key; if the server does not accept passwords, the key goes first. A missing or unreadable key is skipped. A server set to use a key reports an error if that key is missing.
 - **One-time codes:** When a server asks for a verification code or another keyboard-interactive answer, the desktop app shows the server's prompt in a dialog and `glyph-cli` asks on the terminal. A saved password is only sent to a prompt that asks for a password.
 - **Known Hosts:** See [Host keys](#host-keys).
 - **Reconnect:** When a connection drops, the server window stays open in a disconnected state with a **Reconnect** button, and unsaved text in the remote file editor is kept.
 - **Importers:** Import hosts from OpenSSH `~/.ssh/config` (with `Include`, wildcard `Host` defaults, `Match all` / `Match host`, and `ProxyJump` to another imported host; first value wins, as in OpenSSH), PuTTY `.reg` exports (UTF-16 as written by `regedit`, or UTF-8), CSV (quoted fields, any column order with a header row), or the DigitalOcean / Hetzner Cloud / Tailscale APIs (all result pages). OpenSSH entries without a `User` get your local login name; PuTTY and CSV entries without one still default to `root`.
-- **`.glyph` server export/import:** A password-encrypted file (scrypt + AES-256-GCM) that carries **server entries only**. It does not contain Vault SSH keys, identities, groups, secrets or snippets, so it is a way to move host entries, not a full backup. Imported servers can refer to keys, identities, groups or jump hosts that are not in the file; edit those servers after importing. Glyph Mobile, a separate project, uses the same file format.
+- **`.glyph` server export/import:** A password-encrypted file (scrypt + AES-256-GCM) that carries **server entries only**. It does not contain Vault SSH keys, identities, groups, secrets or snippets, so it is a way to move host entries, not a full backup. Each entry carries the username, port, password and jump host the server really uses, including those it takes from an identity or a group, so **the file contains passwords**; the export dialog says so and names the servers whose SSH key is not included. Importing removes links to keys, identities, groups and jump hosts that are not in your vault, links jump hosts that are in the same file, and lists what each server still needs. Glyph Mobile, a separate project, uses the same file format.
 
 ### Terminal & Quick Sessions
 - **Multi-Tab & Split Panes (`alacritty_terminal` + `iced` canvas):** 24-bit truecolor terminal, scrollback search, copy/paste, and theme presets. The UI is drawn by `iced`, which renders on the GPU through `wgpu` where a compatible adapter is available.
@@ -171,10 +172,10 @@ The exact boundaries, limits and error codes are documented in [`docs/MCP.md`](d
 ### 1-Click In-App Setup
 Open Glyph → **Settings → AI Agents (MCP)** and click **Auto-Install** next to:
 - **Antigravity IDE** (`~/.gemini/config/mcp_config.json`)
-- **Claude Desktop** (`claude_desktop_config.json`)
+- **Claude Desktop** (`claude_desktop_config.json`; on Windows the Microsoft Store app's own copy of that file when it exists, or when there is no regular one)
 - **Claude Code CLI** (`~/.claude.json`)
 - **Cursor** (`~/.cursor/mcp.json`)
-- **VS Code** (`settings.json` under `mcp.servers`)
+- **VS Code** (`~/.copilot/mcp-config.json`, or `$COPILOT_HOME/mcp-config.json`, under `mcpServers`: the user file VS Code documents for its default Copilot agent. An entry Glyph or VS Code kept in `settings.json` or the default profile's `mcp.json` is removed. VS Code versions without the Copilot harness do not read this file; for those, use **Custom / Manual Setup** with the `servers` format and `Code/User/mcp.json`)
 
 The installer changes only Glyph's own entry, keeps the rest of the file (including comments), and first saves a copy next to it named `<file>.glyph-backup-<time>`. If it cannot read or parse a file, it leaves the file unchanged and shows the entry to add by hand. Or use the **Custom / Manual Setup** panel to target any custom MCP JSON file. Full schema & visualization details live in [`docs/MCP.md`](docs/MCP.md).
 

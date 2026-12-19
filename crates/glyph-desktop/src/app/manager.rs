@@ -110,7 +110,12 @@ impl GlyphApp {
                 Task::none()
             }
             ManagerMsg::OpenExportModal => {
-                self.modal = Some(ManagerModal::Export(ExportModalState::new(&self.servers)));
+                let mut st = ExportModalState::new(&self.servers);
+                match self.with_vault(|v| v.export_contents()) {
+                    Ok(contents) => st.contents = contents,
+                    Err(e) => st.error = Some(format!("{e:#}")),
+                }
+                self.modal = Some(ManagerModal::Export(st));
                 Task::none()
             }
             ManagerMsg::OpenSettingsModal => {
@@ -130,7 +135,7 @@ impl GlyphApp {
             }
             ManagerMsg::StartEditServer(id) => {
                 if let Some(srv) = self.servers.iter().find(|s| s.id == id) {
-                    self.form = Some(ServerFormState::from_summary(srv));
+                    self.form = Some(ServerFormState::from_summary(srv, &self.ssh_keys));
                 }
                 Task::none()
             }
@@ -197,10 +202,7 @@ impl GlyphApp {
             }
             ManagerMsg::FormAuthMethodChanged(am) => {
                 if let Some(f) = &mut self.form {
-                    f.auth_method = am;
-                    if am == AuthMethod::VaultKey || am == AuthMethod::KeyFile {
-                        f.show_advanced = true;
-                    }
+                    f.set_auth_method(am);
                 }
                 Task::none()
             }
@@ -212,16 +214,13 @@ impl GlyphApp {
             }
             ManagerMsg::FormSelectVaultKey(pick) => {
                 if let Some(f) = &mut self.form {
-                    f.ssh_key_id = pick.id.clone();
-                    if f.ssh_key_id.is_some() {
-                        f.auth_method = AuthMethod::VaultKey;
-                    }
+                    f.set_vault_key(pick.id);
                 }
                 Task::none()
             }
             ManagerMsg::FormPrivateKeyPathChanged(v) => {
                 if let Some(f) = &mut self.form {
-                    f.private_key_path = v;
+                    f.set_key_path(v);
                 }
                 Task::none()
             }

@@ -3,7 +3,8 @@ use glyph_core::importers::{
     add_imported_servers, default_ssh_config_path, parse_ssh_config_file_with_user_origin,
 };
 use glyph_core::models::{
-    AppLockAttempt, AuthMethod, HostGroup, ServerConfigInput, ServerSummary, SshKeyAlgorithm,
+    describe_export, AppLockAttempt, AuthMethod, HostGroup, ServerConfigInput, ServerSummary,
+    SshKeyAlgorithm,
 };
 use glyph_core::vault::VaultManager;
 use glyph_core::zerotier;
@@ -547,6 +548,10 @@ fn drop_duplicate_imports(
 
 pub fn cmd_export_vault(out_path: PathBuf) -> Result<()> {
     let vault = open_unlocked_vault()?;
+    let contents = vault.export_contents()?;
+    for line in describe_export(&contents.iter().collect::<Vec<_>>()) {
+        println!("Note: {line}");
+    }
     let pass1 = rpassword::prompt_password("Backup encryption password: ")?;
     if pass1.is_empty() {
         bail!("Backup encryption password cannot be empty");
@@ -572,8 +577,17 @@ pub fn cmd_import_vault(in_path: PathBuf) -> Result<()> {
         .with_context(|| format!("Failed reading backup file {}", in_path.display()))?;
     let pass = rpassword::prompt_password("Backup decryption password: ")?;
     let decoded = vault.decode_import_servers(&raw, &pass)?;
-    let count = vault.import_servers(decoded)?;
-    println!("Imported {count} server(s) from {}.", in_path.display());
+    let report = vault.import_servers(decoded)?;
+    println!(
+        "Imported {} server(s) from {}.",
+        report.added,
+        in_path.display()
+    );
+    for server in &report.missing {
+        for note in &server.notes {
+            println!("  {}: {note}", server.name);
+        }
+    }
     Ok(())
 }
 

@@ -57,8 +57,7 @@ use glyph_core::mcp_config::{
     auto_install_mcp_client, build_config_snippet, scan_mcp_clients, write_mcp_config_at,
 };
 use glyph_core::models::{
-    AuthMethod, CommandSnippet, KnownHostEntry, SecretSummary, ServerEntry, ServerSummary,
-    SshKeySummary,
+    CommandSnippet, KnownHostEntry, SecretSummary, ServerEntry, ServerSummary, SshKeySummary,
 };
 use glyph_core::sftp::{join_remote_path, SftpEntry, SftpProgress};
 use glyph_core::ssh::{

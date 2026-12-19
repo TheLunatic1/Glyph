@@ -1,3 +1,20 @@
+## Unreleased
+
+### Fixes
+- **A server shared as a `.glyph` file no longer arrives asking for an SSH key.** If a password server still had an old key attached, the importing computer stopped at the missing key and never tried the password. A server set to **Password (or Auto-Detect)** now signs in with its password first; an attached key is tried after it, and is skipped if it is missing or unreadable. Servers imported by earlier versions work without being edited. Servers that rely on their attached key keep working, and a server that is set to use a key still reports a missing key.
+- **Exports carry the login a server really uses:** username, port, password and jump host are filled in from its identity and groups. Previously a password stored in an identity was left out.
+- **Imports remove links that lead nowhere** (keys, identities, groups and jump hosts that are not in your vault), connect servers to jump hosts in the same file, and list what each server still needs.
+- **The export dialog and `glyph-cli` say what the file contains** before exporting: that it holds passwords, which servers' SSH keys are not included, and which jump hosts were not selected. A private key pasted into a server's key path field is no longer written to the file.
+- **The `KEY` badge and the edit form show the sign-in method that is really used.** Choosing **Password** in the host or identity form removes the attached key, and a key that is no longer in the vault is shown as missing instead of as "None".
+- **1-click MCP setup, Claude Desktop from the Microsoft Store:** Glyph now uses the app's own copy of `claude_desktop_config.json` when there is one, or when no regular file exists.
+- **1-click MCP setup, VS Code:** Glyph now writes to `~/.copilot/mcp-config.json` (or `$COPILOT_HOME`), the user file in the current VS Code documentation, instead of `settings.json`. Its old entry in `settings.json` or `mcp.json` is removed after a backup; until then Settings shows **Old location**.
+
+### Changes in behaviour
+- **Password before key:** on a server set to **Password (or Auto-Detect)** that has both a password and a key, the password is now tried first. If the saved password is out of date and the key is what works, choose the key as the sign-in method so that the old password is not sent on every connection.
+- **A server set to use a key, with no key and no password saved,** now stops with a message instead of trying the SSH agent. Choose **SSH Agent** for such a server.
+- **`glyph-cli connect --key`** now tries that key first and reports an error if it cannot be read.
+- **VS Code without the Copilot harness** does not read the new file. Use **Custom / Manual Config Writer** with the `servers` format and `Code/User/mcp.json` there.
+
 ## v3.0.4 — Vault Safety, Agent Access Controls & Reliability Fixes
 
 > **Before you update:** update `glyph-desktop`, `glyph-cli` and `glyph-mcp` together, and **update every computer that uses Sync before syncing again**. This version writes a new sync snapshot format and, on computers without a keychain, a new key-file format that Glyph 3.0.3 cannot read: a 3.0.3 device will report a wrong sync password until it is updated (see *Changes in behaviour*). `.glyph` server exports are unchanged and still open in older versions and in Glyph Mobile.

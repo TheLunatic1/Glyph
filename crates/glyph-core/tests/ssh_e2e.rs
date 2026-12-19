@@ -1,6 +1,6 @@
 use glyph_core::containers::ContainerAction;
 use glyph_core::models::{
-    AuthMethod, ConnectionConfig, HostKeyStatus, KnockProtocol, PortKnockStep,
+    AuthMethod, ConnectionConfig, HostKeyStatus, KnockProtocol, PortKnockStep, ServerConfigInput,
 };
 use glyph_core::sftp::{SftpProgress, PARTIAL_FILE_MARKER};
 use glyph_core::ssh::{
@@ -1709,4 +1709,142 @@ async fn proxy_jump_connects_through_a_second_server() {
         "via_jump"
     );
     outcome.session.disconnect().await;
+}
+
+// ── Password servers with a key attached ──────────────────────────────────────
+
+/// Exports `input` (pointed at the mock server) from one vault, imports it into a second,
+/// empty one, and returns the connection settings the second vault would use.
+fn shared_to_another_vault(
+    fx: &Fixture,
+    with_leftover_vault_key: bool,
+    private_key_path: &str,
+) -> ConnectionConfig {
+    let mut sender = VaultManager::open_for_test(fx.base_dir.join("sender"), [3u8; 32]).unwrap();
+    let ssh_key_id = with_leftover_vault_key.then(|| {
+        sender
+            .generate_ssh_key("old", glyph_core::models::SshKeyAlgorithm::Ed25519, None)
+            .unwrap()
+            .id
+    });
+    sender
+        .add_server(ServerConfigInput {
+            name: "shared".into(),
+            host: "127.0.0.1".into(),
+            port: fx.addr.port(),
+            username: "tester".into(),
+            password: Some("secret-pass".into()),
+            ssh_key_id,
+            private_key_path: private_key_path.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let blob = sender.export_servers_encrypted("file-pass", None).unwrap();
+
+    let mut receiver =
+        VaultManager::open_for_test(fx.base_dir.join("receiver"), [4u8; 32]).unwrap();
+    let list = receiver.decode_import_servers(&blob, "file-pass").unwrap();
+    receiver.import_servers(list).unwrap();
+    let id = receiver.list_servers()[0].id.clone();
+    receiver.get_connection_config(&id).unwrap()
+}
+
+async fn assert_logs_in(cfg: ConnectionConfig) {
+    let (ev_tx, _ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+    let session = SshSession::connect(cfg, HashMap::new(), ev_tx, accept_all_host_keys())
+        .await
+        .unwrap()
+        .session;
+    assert_eq!(session.exec("echo in").await.unwrap().trim(), "in");
+    session.disconnect().await;
+}
+
+#[tokio::test]
+async fn shared_password_server_with_a_leftover_vault_key_logs_in() {
+    let fx = Fixture::start(MockOptions::default()).await;
+    assert_logs_in(shared_to_another_vault(&fx, true, "")).await;
+}
+
+#[tokio::test]
+async fn shared_password_server_with_a_missing_key_file_logs_in() {
+    let fx = Fixture::start(MockOptions::default()).await;
+    assert_logs_in(shared_to_another_vault(
+        &fx,
+        false,
+        "/nonexistent-glyph-test/id_ed25519",
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn unreadable_key_does_not_block_a_password_server() {
+    let fx = Fixture::start(MockOptions::default()).await;
+    let junk = fx.local.join("not-a-key");
+    fs::write(&junk, "this is not a private key").unwrap();
+    assert_logs_in(ConnectionConfig {
+        private_key_path: Some(junk.display().to_string()),
+        private_key_pem: Some("not a key either".into()),
+        ..fx.password_config()
+    })
+    .await;
+}
+
+/// Servers saved as "Password (or Auto-Detect)" that really rely on the attached key.
+#[tokio::test]
+async fn password_server_that_relies_on_its_key_still_logs_in() {
+    let mut fx = Fixture::start(MockOptions::default()).await;
+    let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+    let authorized = key.public_key().to_openssh().unwrap();
+    let (addr, _, task) =
+        spawn_mock_ssh_server(fx.sftp_root.clone(), Arc::new(Mutex::new(vec![authorized]))).await;
+    std::mem::replace(&mut fx.server_task, task).abort();
+    fx.addr = addr;
+    let pem = key
+        .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+        .unwrap()
+        .to_string();
+    let key_file = fx.local.join("id_test");
+    fs::write(&key_file, &pem).unwrap();
+
+    // No password saved; a saved password the server does not accept; a vault key.
+    for (password, path, vault_pem) in [
+        (None, Some(key_file.display().to_string()), None),
+        (Some("outdated"), Some(key_file.display().to_string()), None),
+        (None, None, Some(pem)),
+    ] {
+        assert_logs_in(ConnectionConfig {
+            password: password.map(str::to_string),
+            private_key_path: path,
+            private_key_pem: vault_pem,
+            ..fx.password_config()
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_missing_key_is_an_error_for_a_key_server_and_explained_for_others() {
+    let fx = Fixture::start(MockOptions::default()).await;
+    for (method, password) in [
+        (AuthMethod::KeyFile, Some("secret-pass")),
+        (AuthMethod::Password, Some("wrong")),
+    ] {
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+        let err = SshSession::connect(
+            ConnectionConfig {
+                auth_method: method,
+                password: password.map(str::to_string),
+                private_key_path: Some("/nonexistent-glyph-test/id_ed25519".into()),
+                ..fx.password_config()
+            },
+            HashMap::new(),
+            ev_tx,
+            accept_all_host_keys(),
+        )
+        .await
+        .err()
+        .expect("login cannot succeed")
+        .to_string();
+        assert!(err.contains("Could not read private key"), "{err}");
+    }
 }

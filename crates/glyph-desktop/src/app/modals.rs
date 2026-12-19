@@ -556,8 +556,19 @@ impl GlyphApp {
         if let Some(chosen) = chosen_opt {
             let res = self.with_vault(|v| v.import_servers(chosen));
             match res {
-                Ok(_) => {
-                    self.modal = None;
+                Ok(report) => {
+                    self.logger.push(
+                        LogLevel::Success,
+                        "Vault",
+                        format!("Imported {} server(s) from a .glyph file", report.added),
+                    );
+                    if report.missing.is_empty() {
+                        self.modal = None;
+                    } else if let Some(ManagerModal::Import(st)) = &mut self.modal {
+                        st.password.clear();
+                        st.error = None;
+                        st.step = ImportStep::Finished(report);
+                    }
                     self.refresh_vault_cache();
                 }
                 Err(e) => {

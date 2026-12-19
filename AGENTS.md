@@ -31,7 +31,7 @@ Glyph/
 ├── SECURITY.md               # Reporting, threat model, past-incident advisory
 ├── THIRD-PARTY-NOTICES.md    # libzt, fonts, icons
 └── crates/
-    ├── glyph-core/           # Core library + unit tests + loopback SSH E2E test (tests/ssh_e2e.rs, mock server with failure cases)
+    ├── glyph-core/           # Core library + unit tests + loopback SSH E2E test (tests/ssh_e2e.rs, mock server with failure cases) + .glyph sharing between two vaults (tests/glyph_share.rs)
     │   ├── build.rs          # Chooses which libzt binary (if any) to embed and checks its SHA-256
     │   └── src/
     │       ├── models.rs     # Serde data model (servers, groups, identities, sync settings, app lock, ...)

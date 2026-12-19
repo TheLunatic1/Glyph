@@ -2,8 +2,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use directories::{BaseDirs, ProjectDirs};
 use flate2::read::GzDecoder;
 use glyph_core::mcp_config::{
-    auto_install_mcp_client, build_config_snippet, client_format, detect_client_status,
-    resolve_mcp_binary_path, scan_mcp_clients, McpClientId, McpClientStatus,
+    auto_install_mcp_client, build_config_snippet, client_format, resolve_mcp_binary_path,
+    scan_mcp_clients, McpClientId, McpClientStatus,
 };
 use glyph_core::ui_prefs::{
     default_install_bin_dir, read_ui_launch_mode, resolve_desktop_binary_path, spawn_desktop_gui,
@@ -708,6 +708,7 @@ pub fn cmd_mcp_status() -> Result<()> {
         let status = match c.status {
             McpClientStatus::Configured => "Configured",
             McpClientStatus::LegacyOutdated => "Outdated (Electron v2)",
+            McpClientStatus::OldLocation => "In an old location",
             McpClientStatus::NotConfigured => "Not configured",
             McpClientStatus::NotInstalled => "Client directory absent",
         };
@@ -724,17 +725,10 @@ pub fn cmd_mcp_status() -> Result<()> {
 pub fn cmd_mcp_install(client_query: &str) -> Result<()> {
     let q = client_query.trim().to_ascii_lowercase();
     let targets: Vec<McpClientId> = if q == "all" {
-        McpClientId::ALL
-            .iter()
-            .copied()
-            .filter(|id| {
-                glyph_core::mcp_config::client_config_path(*id)
-                    .map(|p| {
-                        let fmt = glyph_core::mcp_config::client_format(*id);
-                        detect_client_status(&p, fmt) != McpClientStatus::NotInstalled
-                    })
-                    .unwrap_or(false)
-            })
+        scan_mcp_clients()
+            .into_iter()
+            .filter(|c| c.status != McpClientStatus::NotInstalled)
+            .map(|c| c.id)
             .collect()
     } else {
         let matched = McpClientId::ALL
@@ -762,8 +756,7 @@ pub fn cmd_mcp_install(client_query: &str) -> Result<()> {
                 println!("Configured {} at {}", id.display_name(), cfg_path.display());
             }
             Err(e) => {
-                // The client's file was not touched; show what to paste instead.
-                eprintln!("Skipped {}: {e:#}", id.display_name());
+                eprintln!("{}: {e:#}", id.display_name());
                 eprintln!(
                     "Entry to add by hand:\n{}",
                     build_config_snippet(client_format(id), None, &mcp_bin)
@@ -774,7 +767,7 @@ pub fn cmd_mcp_install(client_query: &str) -> Result<()> {
     }
     if !failed.is_empty() {
         bail!(
-            "Could not configure: {}. Their config files were left unchanged.",
+            "Not fully configured: {}. See the messages above.",
             failed.join(", ")
         );
     }

@@ -104,7 +104,7 @@ impl GlyphApp {
 
     pub(super) fn on_form_private_key_picked(&mut self, path_opt: Option<String>) -> Task<Message> {
         if let (Some(form), Some(path)) = (&mut self.form, path_opt) {
-            form.private_key_path = path;
+            form.set_key_path(path);
         }
         Task::none()
     }

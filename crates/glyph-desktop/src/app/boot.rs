@@ -241,6 +241,7 @@ impl GlyphApp {
                             c.status,
                             glyph_core::mcp_config::McpClientStatus::Configured
                                 | glyph_core::mcp_config::McpClientStatus::LegacyOutdated
+                                | glyph_core::mcp_config::McpClientStatus::OldLocation
                         )
                     });
                 ApiAccessControl::from_settings_file(settings_path, existing_install)

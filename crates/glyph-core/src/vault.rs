@@ -3,12 +3,14 @@ use crate::crypto::{
     write_restricted_file, VaultCrypto, VaultKeySource,
 };
 use crate::models::{
-    AppLockAttempt, AppLockConfig, AuthMethod, CommandSnippet, ConnectionConfig, HighlightRule,
-    HostGroup, HostKeyStatus, IdentityEntry, IdentityInput, IdentitySummary, KnownHostEntry,
+    effective_auth_method, AppLockAttempt, AppLockConfig, AuthMethod, CommandSnippet,
+    ConnectionConfig, ExportItem, HighlightRule, HostGroup, HostKeyStatus, IdentityEntry,
+    IdentityInput, IdentitySummary, ImportReport, ImportedServerNotes, KnownHostEntry,
     SavedTunnelRule, SecretEntry, SecretSummary, ServerConfigInput, ServerEntry, ServerSummary,
     SnippetPackage, SshKeyAlgorithm, SshKeyEntry, SshKeySummary, SyncBackend, SyncConfig,
     SyncMergeStats,
 };
+use crate::ssh::looks_like_private_key_text;
 use anyhow::{anyhow, Context, Result};
 use argon2::{
     password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
@@ -595,6 +597,19 @@ struct ExportedSshKey {
     created_at: String,
 }
 
+/// See `VaultManager::resolve_login`.
+struct ResolvedLogin {
+    username: String,
+    password: Option<String>,
+    passphrase: Option<String>,
+    ssh_key_id: Option<String>,
+    key_path: Option<String>,
+    auth_method: AuthMethod,
+    port: u16,
+    proxy_jump_id: Option<String>,
+    skipped_key: Option<String>,
+}
+
 pub struct VaultManager {
     data_dir: PathBuf,
     vault_file: PathBuf,
@@ -884,7 +899,14 @@ impl VaultManager {
 
     pub fn add_server(&mut self, input: ServerConfigInput) -> Result<String> {
         let _guard = self.begin_write()?;
-        let id = Uuid::new_v4().to_string();
+        let entry = self.new_server_entry(input)?;
+        let id = entry.id.clone();
+        self.state.servers.push(entry);
+        self.save()?;
+        Ok(id)
+    }
+
+    fn new_server_entry(&self, input: ServerConfigInput) -> Result<ServerEntry> {
         let name = if input.name.trim().is_empty() {
             input.host.trim().to_string()
         } else {
@@ -901,8 +923,8 @@ impl VaultManager {
             username
         };
 
-        let entry = ServerEntry {
-            id: id.clone(),
+        Ok(ServerEntry {
+            id: Uuid::new_v4().to_string(),
             name,
             host: input.host.trim().to_string(),
             username: resolved_user,
@@ -925,11 +947,7 @@ impl VaultManager {
             port_knock: input.port_knock,
             saved_tunnels: input.saved_tunnels,
             auto_log: input.auto_log,
-        };
-
-        self.state.servers.push(entry);
-        self.save()?;
-        Ok(id)
+        })
     }
 
     pub fn edit_server(&mut self, id: &str, input: ServerConfigInput) -> Result<()> {
@@ -1122,13 +1140,18 @@ impl VaultManager {
             .to_string()
     }
 
-    /// `list_servers` with each summary's port and username replaced by the values the
-    /// server really connects with (see `effective_port` and `effective_username`). For
-    /// display and matching only: do not write these summaries back to the vault.
+    /// `list_servers` with each summary's port, username and sign-in method replaced by the
+    /// values the server really connects with (see `effective_port`, `effective_username`
+    /// and `effective_auth_method`). For display and matching only: do not write these
+    /// summaries back to the vault.
     pub fn list_servers_effective(&self) -> Vec<ServerSummary> {
+        let identities = self.list_identities();
         self.list_servers()
             .into_iter()
             .map(|mut s| {
+                s.auth_method = effective_auth_method(&s, &self.state.groups, &identities, |id| {
+                    self.has_ssh_key(id)
+                });
                 s.port = self.effective_port(&s);
                 s.username = self.effective_username(&s);
                 s
@@ -1136,28 +1159,35 @@ impl VaultManager {
             .collect()
     }
 
-    fn build_connection_config(&self, id: &str, depth: u8) -> Result<ConnectionConfig> {
-        if depth > 4 {
-            return Err(anyhow!("ProxyJump chain exceeds maximum depth of 4"));
-        }
-        let server = self
-            .state
-            .servers
-            .iter()
-            .find(|s| s.id == id)
-            .ok_or_else(|| anyhow!("Server not found in Vault"))?;
+    fn has_ssh_key(&self, id: &str) -> bool {
+        self.state.ssh_keys.iter().any(|k| k.id == id)
+    }
 
+    /// What a server signs in with once its identity and its groups have filled in what it
+    /// leaves empty.
+    fn resolve_login(&self, server: &ServerEntry) -> Result<ResolvedLogin> {
         let ancestors = self.ancestor_groups(server.group_id.as_deref());
 
         let mut username = server.username.trim().to_string();
         let mut password = self.decrypt_opt(server.password.as_ref())?;
         let mut passphrase = self.decrypt_opt(server.passphrase.as_ref())?;
         let mut ssh_key_id = server.ssh_key_id.clone();
+        let mut skipped_key = None;
         let mut key_path = (!server.private_key_path.trim().is_empty())
             .then(|| server.private_key_path.trim().to_string());
         let mut auth_method = server.auth_method;
         let mut port = server.port;
         let mut proxy_jump_id = server.proxy_jump_id.clone();
+
+        // A link to a key that is not in this vault (left behind when the method was
+        // changed, or carried over by an import) only matters if the server is set to
+        // use that key. Otherwise it is as if no key was attached.
+        let needs_vault_key = auth_method == AuthMethod::VaultKey
+            || (auth_method == AuthMethod::KeyFile && key_path.is_none());
+        if !needs_vault_key && ssh_key_id.as_deref().is_some_and(|k| !self.has_ssh_key(k)) {
+            ssh_key_id = None;
+            skipped_key = Some("The SSH key attached to it is not in this vault.".to_string());
+        }
 
         // Determine candidate identities: server's own identity first, then ancestor group identities
         let mut identity_chain: Vec<&IdentityEntry> = Vec::new();
@@ -1195,10 +1225,19 @@ impl VaultManager {
                 passphrase = self.decrypt_opt(ident.passphrase.as_ref())?;
             }
             if ssh_key_id.is_none() && key_path.is_none() {
-                if let Some(kid) = &ident.ssh_key_id {
-                    ssh_key_id = Some(kid.clone());
-                } else if !ident.private_key_path.trim().is_empty() {
-                    key_path = Some(ident.private_key_path.trim().to_string());
+                let ident_path = ident.private_key_path.trim();
+                let prefers_path =
+                    ident.auth_method == AuthMethod::KeyFile && !ident_path.is_empty();
+                match &ident.ssh_key_id {
+                    Some(kid)
+                        if !prefers_path
+                            && (ident.auth_method == AuthMethod::VaultKey
+                                || self.has_ssh_key(kid)) =>
+                    {
+                        ssh_key_id = Some(kid.clone());
+                    }
+                    _ if !ident_path.is_empty() => key_path = Some(ident_path.to_string()),
+                    _ => {}
                 }
                 if auth_method == AuthMethod::Password && ident.auth_method != AuthMethod::Password
                 {
@@ -1214,22 +1253,66 @@ impl VaultManager {
             port = 22;
         }
 
+        Ok(ResolvedLogin {
+            username,
+            password,
+            passphrase,
+            ssh_key_id,
+            key_path,
+            auth_method,
+            port,
+            proxy_jump_id,
+            skipped_key,
+        })
+    }
+
+    fn build_connection_config(&self, id: &str, depth: u8) -> Result<ConnectionConfig> {
+        if depth > 4 {
+            return Err(anyhow!("ProxyJump chain exceeds maximum depth of 4"));
+        }
+        let server = self
+            .state
+            .servers
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| anyhow!("Server not found in Vault"))?;
+
+        let login = self.resolve_login(server)?;
+        let mut skipped_key = login.skipped_key;
+
         // A reference can point at nothing after restoring a `.glyph` server backup on
         // another machine (it carries servers only). Say which server and what to do.
-        let private_key_pem = match &ssh_key_id {
-            Some(kid) => {
-                if !self.state.ssh_keys.iter().any(|k| &k.id == kid) {
-                    return Err(anyhow!(
-                        "SSH key not found in Vault: \"{}\" uses a Vault SSH key that is not in \
-                         this vault. Edit the server and choose another key or sign-in method.",
-                        server.name
-                    ));
+        let uses_key = matches!(
+            login.auth_method,
+            AuthMethod::VaultKey | AuthMethod::KeyFile
+        );
+        let has_password = login.password.as_deref().is_some_and(|p| !p.is_empty());
+        let private_key_pem = match &login.ssh_key_id {
+            Some(kid) if !self.has_ssh_key(kid) => {
+                return Err(anyhow!(
+                    "SSH key not found in Vault: \"{}\" uses a Vault SSH key that is not in \
+                     this vault. Edit the server and choose another key or sign-in method.",
+                    server.name
+                ));
+            }
+            Some(kid) => match self.get_decrypted_ssh_key(kid) {
+                Ok(pem) => Some(pem),
+                Err(e) if uses_key => return Err(e),
+                Err(e) => {
+                    skipped_key = Some(format!("The SSH key attached to it is unreadable: {e}"));
+                    None
                 }
-                Some(self.get_decrypted_ssh_key(kid)?)
+            },
+            None if uses_key && login.key_path.is_none() && !has_password => {
+                return Err(anyhow!(
+                    "No SSH key: \"{}\" is set to sign in with an SSH key, but no key is \
+                     attached to it. Edit the server and add the key, or enter a password.",
+                    server.name
+                ));
             }
             None => None,
         };
-        let proxy_jump = match &proxy_jump_id {
+        let proxy_jump = match &login.proxy_jump_id {
             Some(jump_id) if jump_id != id => {
                 if !self.state.servers.iter().any(|s| &s.id == jump_id) {
                     return Err(anyhow!(
@@ -1245,19 +1328,20 @@ impl VaultManager {
 
         Ok(ConnectionConfig {
             host: server.host.clone(),
-            port,
-            username,
-            password,
-            private_key_path: key_path,
+            port: login.port,
+            username: login.username,
+            password: login.password,
+            private_key_path: login.key_path,
             private_key_pem,
-            passphrase,
-            auth_method,
+            passphrase: login.passphrase,
+            auth_method: login.auth_method,
             zerotier: server.zerotier.clone(),
             proxy_jump,
             forward_agent: server.forward_agent,
             keepalive_secs: server.keepalive_secs,
             env_vars: server.env_vars.clone(),
             port_knock: server.port_knock.clone(),
+            skipped_key,
         })
     }
 
@@ -1453,6 +1537,39 @@ impl VaultManager {
 
     // ── .glyph Server Export / Import (v2 & Mobile compatible container) ─────
 
+    /// What `export_servers_encrypted` would write for every server, without secrets. See
+    /// [`crate::models::describe_export`].
+    pub fn export_contents(&self) -> Result<Vec<ExportItem>> {
+        let display_name = |s: &ServerEntry| {
+            if s.name.is_empty() {
+                s.host.clone()
+            } else {
+                s.name.clone()
+            }
+        };
+        self.state
+            .servers
+            .iter()
+            .map(|s| {
+                let login = self.resolve_login(s)?;
+                Ok(ExportItem {
+                    server_id: s.id.clone(),
+                    name: display_name(s),
+                    has_password: login.password.is_some_and(|p| !p.is_empty()),
+                    key_left_out: login.ssh_key_id.is_some() || login.key_path.is_some(),
+                    jump_host: login.proxy_jump_id.filter(|j| j != &s.id).and_then(|j| {
+                        let jump = self.state.servers.iter().find(|s| s.id == j)?;
+                        Some((j, display_name(jump)))
+                    }),
+                })
+            })
+            .collect()
+    }
+
+    /// Encrypts the chosen servers (all if `None` or empty) into a `.glyph` file. Each entry
+    /// carries the login, port and jump host the server really uses, including what it
+    /// takes from its identity and groups, because those are not in the file. Private keys
+    /// are never written.
     pub fn export_servers_encrypted(
         &self,
         master_password: &str,
@@ -1466,8 +1583,24 @@ impl VaultManager {
                 }
             }
             let mut copy = s.clone();
-            copy.password = self.decrypt_opt(s.password.as_ref())?;
-            copy.passphrase = self.decrypt_opt(s.passphrase.as_ref())?;
+            let login = self.resolve_login(s)?;
+            copy.username = login.username;
+            copy.port = login.port;
+            copy.password = login.password;
+            copy.passphrase = login.passphrase;
+            copy.auth_method = login.auth_method;
+            copy.ssh_key_id = login.ssh_key_id;
+            copy.proxy_jump_id = login.proxy_jump_id;
+            copy.private_key_path = login.key_path.unwrap_or_default();
+            // Imported profiles can hold the key itself in the path field.
+            if looks_like_private_key_text(&copy.private_key_path) {
+                copy.private_key_path.clear();
+                let has_password = copy.password.as_deref().is_some_and(|p| !p.is_empty());
+                if copy.auth_method == AuthMethod::Password && !has_password {
+                    // The key was the login; the importing side has to see that it is gone.
+                    copy.auth_method = AuthMethod::KeyFile;
+                }
+            }
             // The .glyph format has no `bindAddress`; keep the export exactly as
             // older versions wrote it (an imported -R rule binds to loopback).
             for rule in &mut copy.saved_tunnels {
@@ -1507,11 +1640,21 @@ impl VaultManager {
         Ok(list)
     }
 
-    pub fn import_servers(&mut self, list: Vec<ServerEntry>) -> Result<usize> {
+    /// Adds servers read from a `.glyph` file. Links to keys, identities, groups and jump
+    /// hosts that exist only in the exporting vault are removed, jump hosts in the same
+    /// list are linked to their new entries, and the report says what each server lacks.
+    pub fn import_servers(&mut self, list: Vec<ServerEntry>) -> Result<ImportReport> {
         let _guard = self.begin_write()?;
-        let mut added = 0;
-        for s in list {
-            let input = ServerConfigInput {
+        let mut entries: Vec<ServerEntry> = Vec::with_capacity(list.len());
+        let mut new_ids: HashMap<String, String> = HashMap::new();
+        let mut jumps: Vec<Option<String>> = Vec::with_capacity(list.len());
+        let mut notes: Vec<Vec<String>> = Vec::with_capacity(list.len());
+
+        for mut s in list {
+            notes.push(self.drop_foreign_links(&mut s));
+            let old_id = s.id;
+            jumps.push(s.proxy_jump_id.filter(|j| !j.is_empty() && *j != old_id));
+            let entry = self.new_server_entry(ServerConfigInput {
                 id: None,
                 name: s.name,
                 host: s.host,
@@ -1523,7 +1666,7 @@ impl VaultManager {
                 auth_method: s.auth_method,
                 ssh_key_id: s.ssh_key_id,
                 passphrase: s.passphrase,
-                proxy_jump_id: s.proxy_jump_id,
+                proxy_jump_id: None,
                 tags: s.tags,
                 group_id: s.group_id,
                 identity_id: s.identity_id,
@@ -1534,11 +1677,113 @@ impl VaultManager {
                 port_knock: s.port_knock,
                 saved_tunnels: s.saved_tunnels,
                 auto_log: s.auto_log,
-            };
-            self.add_server(input)?;
-            added += 1;
+            })?;
+            if !old_id.is_empty() {
+                new_ids.entry(old_id).or_insert_with(|| entry.id.clone());
+            }
+            entries.push(entry);
         }
-        Ok(added)
+
+        for ((entry, jump), notes) in entries.iter_mut().zip(jumps).zip(&mut notes) {
+            let Some(jump) = jump else { continue };
+            entry.proxy_jump_id = new_ids.get(&jump).cloned().or_else(|| {
+                let known = self.state.servers.iter().any(|s| s.id == jump);
+                known.then_some(jump)
+            });
+            if entry.proxy_jump_id.is_none() {
+                notes.push(
+                    "This server used a jump host that was not imported with it. Choose a jump \
+                     host, or it will connect directly."
+                        .to_string(),
+                );
+            }
+        }
+
+        let report = ImportReport {
+            added: entries.len(),
+            missing: entries
+                .iter()
+                .zip(notes)
+                .filter(|(_, notes)| !notes.is_empty())
+                .map(|(e, notes)| ImportedServerNotes {
+                    server_id: e.id.clone(),
+                    name: e.name.clone(),
+                    notes,
+                })
+                .collect(),
+        };
+        self.state.servers.extend(entries);
+        self.save()?;
+        Ok(report)
+    }
+
+    /// Removes links to keys, identities and groups that are not in this vault and returns
+    /// what the server is missing because of it.
+    fn drop_foreign_links(&self, s: &mut ServerEntry) -> Vec<String> {
+        let mut notes = Vec::new();
+        let has_password = s.password.as_deref().is_some_and(|p| !p.is_empty());
+
+        let mut lost_identity = false;
+        if let Some(id) = &s.identity_id {
+            if !self.state.identities.iter().any(|i| &i.id == id) {
+                s.identity_id = None;
+                lost_identity = true;
+            }
+        }
+        if let Some(id) = &s.group_id {
+            if !self.state.groups.iter().any(|g| &g.id == id) {
+                s.group_id = None;
+                if s.port == 0 {
+                    s.port = 22;
+                }
+            }
+        }
+
+        let mut lost_key = false;
+        if let Some(id) = &s.ssh_key_id {
+            if !self.has_ssh_key(id) {
+                s.ssh_key_id = None;
+                lost_key = true;
+            }
+        }
+        let path = s.private_key_path.trim();
+        let missing_file =
+            !path.is_empty() && !looks_like_private_key_text(path) && !Path::new(path).exists();
+        let has_key = s.ssh_key_id.is_some() || (!path.is_empty() && !missing_file);
+        let wants_key = matches!(s.auth_method, AuthMethod::VaultKey | AuthMethod::KeyFile);
+        // An identity that is in this vault can still supply the login.
+        let inherits = s.identity_id.is_some() || s.group_id.is_some();
+
+        if missing_file && s.auth_method == AuthMethod::KeyFile {
+            notes.push(format!(
+                "This server uses the SSH key file \"{path}\", which is not on this computer. \
+                 Add the key, or choose Password and enter a password."
+            ));
+        } else if !has_key && (lost_key || missing_file || (wants_key && !inherits)) {
+            let what = if missing_file {
+                format!("the SSH key file \"{path}\", which is not on this computer")
+            } else {
+                "an SSH key that is not in the file".to_string()
+            };
+            notes.push(if has_password {
+                format!("This server had {what}. It will sign in with its saved password.")
+            } else {
+                format!("This server used {what}. Add the key or enter a password.")
+            });
+        } else if !has_key && !has_password && !inherits && s.auth_method == AuthMethod::Password {
+            notes.push(
+                "The file has no password or key for this server. Add one if it needs it."
+                    .to_string(),
+            );
+        }
+        if lost_identity && s.username.trim().is_empty() {
+            notes.push(
+                "Its username came from a saved identity that is not in this vault. Enter the \
+                 username; until then \"root\" is used."
+                    .to_string(),
+            );
+        }
+        notes
     }
 
     // ── SSH Key Vault ─────────────────────────────────────────────────────────
@@ -3599,20 +3844,20 @@ mod tests {
     fn dangling_key_and_jump_references_give_actionable_errors() {
         let dir = temp_dir("dangling");
         let mut vault = VaultManager::open_for_test(dir.clone(), [14u8; 32]).unwrap();
-        // What a `.glyph` server backup restored on another machine looks like.
+        // What 3.0.4 and earlier stored when a `.glyph` file came from another machine.
+        // Importing removes such links now, but vaults that already have them stay as is.
         vault
-            .import_servers(vec![
-                serde_json::from_str::<ServerEntry>(
-                    r#"{"id":"x","name":"KeyHost","host":"10.0.0.5","username":"ops",
-                        "authMethod":"vault_key","sshKeyId":"key-from-old-machine"}"#,
-                )
-                .unwrap(),
-                serde_json::from_str::<ServerEntry>(
-                    r#"{"id":"y","name":"JumpHost","host":"10.0.0.6","username":"ops",
-                        "proxyJumpId":"server-from-old-machine"}"#,
-                )
-                .unwrap(),
-            ])
+            .add_server(ServerConfigInput {
+                auth_method: AuthMethod::VaultKey,
+                ssh_key_id: Some("key-from-old-machine".into()),
+                ..plain_server("KeyHost", "10.0.0.5")
+            })
+            .unwrap();
+        vault
+            .add_server(ServerConfigInput {
+                proxy_jump_id: Some("server-from-old-machine".into()),
+                ..plain_server("JumpHost", "10.0.0.6")
+            })
             .unwrap();
         let servers = vault.list_servers();
         let id_of = |name: &str| servers.iter().find(|s| s.name == name).unwrap().id.clone();
@@ -3880,7 +4125,7 @@ mod tests {
         assert_eq!(decoded[0].port, 2222);
         assert_eq!(decoded[0].private_key_path, "/home/ops/.ssh/id_ed25519");
         assert_eq!(decoded[0].password.as_deref(), Some("pw-123"));
-        assert_eq!(vault.import_servers(decoded).unwrap(), 1);
+        assert_eq!(vault.import_servers(decoded).unwrap().added, 1);
 
         // A value typed into the mobile editor is the newer one and wins.
         let edited = encrypt_glyph_export(

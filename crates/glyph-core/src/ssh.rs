@@ -1522,41 +1522,52 @@ async fn authenticate_session(
         keyboard_interactive_tried: false,
     };
 
-    // 1. Vault key
-    if let Some(pem) = &config.private_key_pem {
-        let _ = event_tx.send(SessionEvent::Status(
-            "Trying Vault SSH private key...".to_string(),
-        ));
-        let key = decode_private_key(pem, pass)?;
-        if public_key_step(handle, &mut ctx, key).await? {
-            return Ok(());
+    let mut skipped: Vec<String> = config.skipped_key.iter().cloned().collect();
+    let keys = key_candidates(config);
+
+    // 1. A password server signs in with its password, and an attached key is only a
+    // fallback. Where the server does not take passwords the key goes first, so a server
+    // that relies on its key does not log a failed password on every connection.
+    let mut password_tried = false;
+    let mut offer_keyboard_interactive = false;
+    if let (AuthMethod::Password, Some(password), false) =
+        (config.auth_method, password, keys.is_empty())
+    {
+        let offered = match handle.authenticate_none(user).await {
+            Ok(AuthResult::Success) => return Ok(()),
+            Ok(AuthResult::Failure {
+                remaining_methods, ..
+            }) => remaining_methods,
+            Err(e) => return Err(anyhow!("Authentication error: {e}")),
+        };
+        if offered.is_empty() || offered.contains(&MethodKind::Password) {
+            password_tried = true;
+            match password_step(handle, user, password, event_tx).await? {
+                PasswordStep::Accepted => return Ok(()),
+                PasswordStep::Rejected {
+                    keyboard_interactive,
+                } => offer_keyboard_interactive = keyboard_interactive,
+            }
         }
     }
 
-    // 2. Key file path
-    if let Some(path) = &config.private_key_path {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            // Imported profiles sometimes carry the key text itself in this field. Use it
-            // as a key, and never echo it into the status line or an error message.
-            let pem = if looks_like_private_key_text(trimmed) {
+    // 2. Attached keys. Only the key the server is set to use may end the login with an
+    // error; any other one is skipped if it cannot be read.
+    for candidate in &keys {
+        let key = match load_key(candidate, pass, event_tx).await {
+            Ok(key) => key,
+            Err(e) if candidate.required => return Err(e),
+            Err(e) => {
+                log::info!("Skipping an attached SSH key that could not be used");
                 let _ = event_tx.send(SessionEvent::Status(
-                    "Trying SSH private key stored in the profile...".to_string(),
+                    "Skipping the attached SSH key: it could not be read.".to_string(),
                 ));
-                trimmed.to_string()
-            } else {
-                let _ = event_tx.send(SessionEvent::Status(format!(
-                    "Loading SSH private key from {}...",
-                    trimmed
-                )));
-                tokio::fs::read_to_string(Path::new(trimmed))
-                    .await
-                    .with_context(|| format!("Could not read private key at \"{trimmed}\""))?
-            };
-            let key = decode_private_key(&pem, pass)?;
-            if public_key_step(handle, &mut ctx, key).await? {
-                return Ok(());
+                skipped.push(format!("The SSH key attached to it was skipped: {e}."));
+                continue;
             }
+        };
+        if public_key_step(handle, &mut ctx, key).await? {
+            return Ok(());
         }
     }
 
@@ -1571,29 +1582,18 @@ async fn authenticate_session(
     }
 
     // 4. Password
-    if let Some(password) = password {
-        let _ = event_tx.send(SessionEvent::Status(
-            "Authenticating with password...".to_string(),
-        ));
-        let res = handle
-            .authenticate_password(user, password)
-            .await
-            .map_err(|e| anyhow!("Password auth error: {e}"))?;
-        match res {
-            AuthResult::Success => return Ok(()),
-            AuthResult::Failure {
-                remaining_methods, ..
-            } => {
-                // Keyboard-interactive fallback for PAM / challenge-response servers
-                // (password + one-time code, or servers that only offer this method).
-                if (remaining_methods.is_empty()
-                    || remaining_methods.contains(&MethodKind::KeyboardInteractive))
-                    && try_keyboard_interactive(handle, &mut ctx).await?
-                {
-                    return Ok(());
-                }
-            }
+    if let (Some(password), false) = (password, password_tried) {
+        match password_step(handle, user, password, event_tx).await? {
+            PasswordStep::Accepted => return Ok(()),
+            PasswordStep::Rejected {
+                keyboard_interactive,
+            } => offer_keyboard_interactive = keyboard_interactive,
         }
+    }
+    // Keyboard-interactive fallback for PAM / challenge-response servers (password +
+    // one-time code, or servers that only offer this method).
+    if offer_keyboard_interactive && try_keyboard_interactive(handle, &mut ctx).await? {
+        return Ok(());
     }
 
     // 5. Try SSH Agent as last-resort fallback if user didn't specify password/key
@@ -1611,9 +1611,114 @@ async fn authenticate_session(
         return Ok(());
     }
 
-    Err(anyhow!(
-        "All configured authentication methods were rejected by the server."
-    ))
+    let mut message =
+        "All configured authentication methods were rejected by the server.".to_string();
+    for reason in skipped {
+        message.push(' ');
+        message.push_str(&reason);
+    }
+    Err(anyhow!(message))
+}
+
+enum PasswordStep {
+    Accepted,
+    Rejected {
+        /// The server would take a keyboard-interactive login next.
+        keyboard_interactive: bool,
+    },
+}
+
+async fn password_step(
+    handle: &mut client::Handle<GlyphHandler>,
+    user: &str,
+    password: &str,
+    event_tx: &mpsc::UnboundedSender<SessionEvent>,
+) -> Result<PasswordStep> {
+    let _ = event_tx.send(SessionEvent::Status(
+        "Authenticating with password...".to_string(),
+    ));
+    let res = handle
+        .authenticate_password(user, password)
+        .await
+        .map_err(|e| anyhow!("Password auth error: {e}"))?;
+    Ok(match res {
+        AuthResult::Success => PasswordStep::Accepted,
+        AuthResult::Failure {
+            remaining_methods, ..
+        } => PasswordStep::Rejected {
+            keyboard_interactive: remaining_methods.is_empty()
+                || remaining_methods.contains(&MethodKind::KeyboardInteractive),
+        },
+    })
+}
+
+enum KeySource<'a> {
+    Vault(&'a str),
+    /// A key file, or key text pasted into the path field.
+    Path(&'a str),
+}
+
+struct KeyCandidate<'a> {
+    source: KeySource<'a>,
+    /// The server is set to sign in with this key, so a problem with it is an error.
+    required: bool,
+}
+
+/// The attached keys in the order to try them, the one the server is set to use first.
+fn key_candidates(config: &ConnectionConfig) -> Vec<KeyCandidate<'_>> {
+    let vault = config.private_key_pem.as_deref();
+    let path = config
+        .private_key_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let uses_vault_key = config.auth_method == AuthMethod::VaultKey;
+    let uses_key_file = config.auth_method == AuthMethod::KeyFile;
+
+    let mut out = Vec::with_capacity(2);
+    if let Some(pem) = vault {
+        out.push(KeyCandidate {
+            source: KeySource::Vault(pem),
+            required: uses_vault_key || (uses_key_file && path.is_none()),
+        });
+    }
+    if let Some(path) = path {
+        out.push(KeyCandidate {
+            source: KeySource::Path(path),
+            required: uses_key_file || (uses_vault_key && vault.is_none()),
+        });
+    }
+    out.sort_by_key(|c| !c.required);
+    out
+}
+
+async fn load_key(
+    candidate: &KeyCandidate<'_>,
+    passphrase: Option<&str>,
+    event_tx: &mpsc::UnboundedSender<SessionEvent>,
+) -> Result<PrivateKey> {
+    let status = |text: String| {
+        let _ = event_tx.send(SessionEvent::Status(text));
+    };
+    match candidate.source {
+        KeySource::Vault(pem) => {
+            status("Trying Vault SSH private key...".to_string());
+            decode_private_key(pem, passphrase)
+        }
+        // Imported profiles sometimes carry the key text itself in this field. Use it
+        // as a key, and never echo it into the status line or an error message.
+        KeySource::Path(text) if looks_like_private_key_text(text) => {
+            status("Trying SSH private key stored in the profile...".to_string());
+            decode_private_key(text, passphrase)
+        }
+        KeySource::Path(path) => {
+            status(format!("Loading SSH private key from {path}..."));
+            let pem = tokio::fs::read_to_string(Path::new(path))
+                .await
+                .with_context(|| format!("Could not read private key at \"{path}\""))?;
+            decode_private_key(&pem, passphrase)
+        }
+    }
 }
 
 /// Whether a private key (any format [`decode_private_key`] accepts) needs a passphrase.
@@ -1649,7 +1754,7 @@ fn normalize_key_text(pem: &str) -> String {
 }
 
 /// `true` when a "key path" value is actually key material rather than a file name.
-fn looks_like_private_key_text(value: &str) -> bool {
+pub(crate) fn looks_like_private_key_text(value: &str) -> bool {
     value.contains("-----BEGIN ") || value.starts_with("PuTTY-User-Key-File-")
 }
 

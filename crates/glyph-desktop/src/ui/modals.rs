@@ -15,8 +15,8 @@ use glyph_core::mcp_config::{
     McpClientStatus, McpConfigFormat,
 };
 use glyph_core::models::{
-    HighlightRule, HostGroup, IdentitySummary, KnownHostEntry, ServerEntry, ServerSummary,
-    SshKeyAlgorithm, SshKeySummary, SyncBackend,
+    describe_export, ExportItem, HighlightRule, HostGroup, IdentitySummary, ImportReport,
+    KnownHostEntry, ServerEntry, ServerSummary, SshKeyAlgorithm, SshKeySummary, SyncBackend,
 };
 use glyph_core::ui_prefs::{read_ui_launch_mode, resolve_cli_binary_path, UiLaunchMode};
 use glyph_core::updater::{is_newer_version, select_desktop_update_asset, UpdateInstallKind};
@@ -97,6 +97,9 @@ pub struct ExportModalState {
     pub error: Option<String>,
     pub status: Option<String>,
     pub busy: bool,
+    /// What the export would hold for each server; filled in by the app when the dialog
+    /// opens.
+    pub contents: Vec<ExportItem>,
 }
 
 impl ExportModalState {
@@ -108,6 +111,7 @@ impl ExportModalState {
             error: None,
             status: None,
             busy: false,
+            contents: Vec::new(),
         }
     }
 }
@@ -116,6 +120,8 @@ impl ExportModalState {
 pub enum ImportStep {
     UnlockFile,
     SelectServers(Vec<ServerEntry>),
+    /// The servers are saved; some of them need attention.
+    Finished(ImportReport),
 }
 
 #[derive(Debug, Clone)]
@@ -932,7 +938,21 @@ fn view_export<'a>(
     .spacing(6);
 
     let pw_problem = export_password_error(&st.password);
-    let mut content = column![header, sel_bar, list_scroll, pw_section].spacing(14);
+    let mut content = column![header, sel_bar, list_scroll].spacing(14);
+    let selected: Vec<&ExportItem> = st
+        .contents
+        .iter()
+        .filter(|i| st.selected_ids.contains(&i.server_id))
+        .collect();
+    let notes = describe_export(&selected);
+    if !notes.is_empty() {
+        let mut lines = column![].spacing(6).width(Length::Fill);
+        for note in notes {
+            lines = lines.push(text(note).size(12).color(YELLOW_400));
+        }
+        content = content.push(notes_box(lines.into(), 110.0));
+    }
+    content = content.push(pw_section);
     if let Some(err) = &st.error {
         content = content.push(error_banner(err));
     }
@@ -1236,6 +1256,43 @@ fn view_import<'a>(st: &'a ImportModalState) -> Element<'a, ModalMsg> {
                 ]
                 .spacing(10),
             );
+        }
+        ImportStep::Finished(report) => {
+            let mut lines = column![].spacing(10).width(Length::Fill);
+            for server in &report.missing {
+                let mut entry = column![text(&server.name)
+                    .size(13)
+                    .font(FONT_UI_BOLD)
+                    .color(TEXT_PRIMARY)]
+                .spacing(3);
+                for note in &server.notes {
+                    entry = entry.push(text(note).size(12).color(TEXT_LIGHT));
+                }
+                lines = lines.push(entry);
+            }
+            content = content
+                .push(
+                    text(format!(
+                        "Imported {} server(s). {} of them need your attention:",
+                        report.added,
+                        report.missing.len()
+                    ))
+                    .size(13)
+                    .color(TEXT_LIGHT),
+                )
+                .push(notes_box(lines.into(), 300.0))
+                .push(row![
+                    space().width(Length::Fill),
+                    button(
+                        text("Done")
+                            .size(13)
+                            .font(FONT_MONO_BOLD)
+                            .color(Color::WHITE)
+                    )
+                    .padding([9, 16])
+                    .style(brand_button)
+                    .on_press(ModalMsg::Close),
+                ]);
         }
     }
 
@@ -2490,6 +2547,7 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
         let (badge_lbl, badge_col, badge_bg) = match c.status {
             McpClientStatus::Configured => ("Configured", GREEN_400, rgba(GREEN_500, 0.14)),
             McpClientStatus::LegacyOutdated => ("Legacy v2", ORANGE_400, rgba(ORANGE_400, 0.14)),
+            McpClientStatus::OldLocation => ("Old location", ORANGE_400, rgba(ORANGE_400, 0.14)),
             McpClientStatus::NotConfigured => ("Not set up", YELLOW_400, rgba(YELLOW_500, 0.14)),
             McpClientStatus::NotInstalled => ("Not installed", TEXT_MUTED, rgba(DARK_600, 0.35)),
         };
@@ -2499,6 +2557,7 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
         let btn_lbl = match c.status {
             McpClientStatus::Configured => "Re-apply",
             McpClientStatus::LegacyOutdated => "Upgrade to v3",
+            McpClientStatus::OldLocation => "Move",
             _ => "Auto-Install",
         };
 
@@ -2650,6 +2709,7 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
     if st.show_custom {
         let formats = vec![
             McpConfigFormat::McpServers,
+            McpConfigFormat::Copilot,
             McpConfigFormat::VsCode,
             McpConfigFormat::Custom,
         ];
@@ -2660,7 +2720,7 @@ fn view_settings_mcp<'a>(st: &'a SettingsModalState) -> Element<'a, ModalMsg> {
         );
         let mut custom_col = column![
             row![
-                text_input("Path to config.json / settings.json", &st.custom_path)
+                text_input("Path to the MCP config file (JSON)", &st.custom_path)
                     .on_input(ModalMsg::CustomMcpPathChanged)
                     .padding([8, 10])
                     .size(12)
@@ -3747,6 +3807,20 @@ fn view_mobile<'a>(st: &'a MobileModalState) -> Element<'a, ModalMsg> {
         .width(Length::Fixed(720.0))
         .padding(24)
         .style(modal_card)
+        .into()
+}
+
+/// A yellow box that scrolls once its content is taller than `max_height`.
+fn notes_box<'a, M: 'a>(content: Element<'a, M>, max_height: f32) -> Element<'a, M> {
+    container(scrollable(content).style(dark_scrollable))
+        .max_height(max_height)
+        .width(Length::Fill)
+        .padding([9, 12])
+        .style(pill_badge(
+            rgba(YELLOW_500, 0.1),
+            rgba(YELLOW_500, 0.35),
+            YELLOW_400,
+        ))
         .into()
 }
 

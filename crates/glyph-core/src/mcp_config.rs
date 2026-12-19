@@ -56,6 +56,9 @@ impl McpClientId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpConfigFormat {
     McpServers,
+    /// `mcpServers` with the fields GitHub Copilot documents for `mcp-config.json`.
+    Copilot,
+    /// Top-level `servers`: the `mcp.json` of a VS Code profile or workspace.
     VsCode,
     Custom,
 }
@@ -64,7 +67,8 @@ impl std::fmt::Display for McpConfigFormat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::McpServers => write!(f, "mcpServers — Standard (Claude, Cursor, Antigravity)"),
-            Self::VsCode => write!(f, "mcp.servers — VS Code / GitHub Copilot"),
+            Self::Copilot => write!(f, "mcpServers — VS Code / GitHub Copilot (mcp-config.json)"),
+            Self::VsCode => write!(f, "servers — VS Code mcp.json (older versions)"),
             Self::Custom => write!(f, "Custom key — Dot-separated path"),
         }
     }
@@ -74,6 +78,8 @@ impl std::fmt::Display for McpConfigFormat {
 pub enum McpClientStatus {
     Configured,
     LegacyOutdated,
+    /// Set up, but in a file the client's current version no longer uses.
+    OldLocation,
     NotConfigured,
     NotInstalled,
 }
@@ -104,64 +110,185 @@ pub fn resolve_mcp_binary_path() -> PathBuf {
     PathBuf::from(bin_name)
 }
 
-pub fn client_config_path(id: McpClientId) -> Option<PathBuf> {
-    let base = BaseDirs::new()?;
-    let home = base.home_dir();
-    let config_roaming = base.config_dir();
-    let _ = &config_roaming;
+/// Folder of the Microsoft Store package of Claude Desktop, below `%LOCALAPPDATA%\Packages`.
+const CLAUDE_STORE_PACKAGE: &str = "Claude_pzs8sxrjxfjjc";
 
-    let path = match id {
-        McpClientId::Antigravity => home.join(".gemini").join("config").join("mcp_config.json"),
-        McpClientId::Claude => {
-            #[cfg(target_os = "windows")]
-            {
-                config_roaming
-                    .join("Claude")
-                    .join("claude_desktop_config.json")
+/// The folders client config files are found in. Tests point them at a temporary folder.
+#[derive(Debug, Clone)]
+struct ClientDirs {
+    home: PathBuf,
+    /// `%APPDATA%`, `~/Library/Application Support` or `~/.config`.
+    config: PathBuf,
+    /// `%LOCALAPPDATA%\Packages`; only on Windows.
+    store_packages: Option<PathBuf>,
+    /// `COPILOT_HOME`, when set.
+    copilot_home: Option<PathBuf>,
+}
+
+impl ClientDirs {
+    fn system() -> Option<Self> {
+        let base = BaseDirs::new()?;
+        Some(Self {
+            home: base.home_dir().to_path_buf(),
+            config: base.config_dir().to_path_buf(),
+            store_packages: cfg!(windows).then(|| base.data_local_dir().join("Packages")),
+            copilot_home: std::env::var_os("COPILOT_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute()),
+        })
+    }
+
+    /// The file the client reads its user-level MCP servers from.
+    fn config_path(&self, id: McpClientId) -> PathBuf {
+        match id {
+            McpClientId::Antigravity => self
+                .home
+                .join(".gemini")
+                .join("config")
+                .join("mcp_config.json"),
+            McpClientId::Claude => self.claude_desktop_path(),
+            McpClientId::ClaudeCode => self.home.join(".claude.json"),
+            McpClientId::Cursor => self.home.join(".cursor").join("mcp.json"),
+            // https://code.visualstudio.com/docs/agents/reference/mcp-configuration
+            McpClientId::VsCode => self
+                .copilot_home
+                .clone()
+                .unwrap_or_else(|| self.home.join(".copilot"))
+                .join("mcp-config.json"),
+        }
+    }
+
+    /// The Microsoft Store build of Claude Desktop sees a private copy of `%APPDATA%`.
+    /// Files that exist only in the real `%APPDATA%` still show through, so a new private
+    /// copy would hide the settings in an existing regular file.
+    fn claude_desktop_path(&self) -> PathBuf {
+        const FILE: &str = "claude_desktop_config.json";
+        let regular = self.config.join("Claude").join(FILE);
+        let Some(package) = self.claude_store_package() else {
+            return regular;
+        };
+        let private = package
+            .join("LocalCache")
+            .join("Roaming")
+            .join("Claude")
+            .join(FILE);
+        if private.exists() || !regular.exists() {
+            private
+        } else {
+            regular
+        }
+    }
+
+    fn claude_store_package(&self) -> Option<PathBuf> {
+        let package = self.store_packages.as_ref()?.join(CLAUDE_STORE_PACKAGE);
+        package.is_dir().then_some(package)
+    }
+
+    /// The folder VS Code keeps its user files in.
+    fn vscode_user_dir(&self) -> PathBuf {
+        self.config.join("Code").join("User")
+    }
+
+    /// Files an earlier VS Code (or an earlier Glyph) kept the entry in, with its key path.
+    fn old_entries(&self, id: McpClientId) -> Vec<(PathBuf, &'static [&'static str])> {
+        if id != McpClientId::VsCode {
+            return Vec::new();
+        }
+        let user = self.vscode_user_dir();
+        vec![
+            (user.join("mcp.json"), &["servers", "glyph_mcp"]),
+            (user.join("settings.json"), &["mcp", "servers", "glyph_mcp"]),
+        ]
+    }
+
+    fn status(&self, id: McpClientId) -> McpClientStatus {
+        let status = detect_client_status(&self.config_path(id), client_format(id));
+        if matches!(
+            status,
+            McpClientStatus::Configured | McpClientStatus::LegacyOutdated
+        ) {
+            return status;
+        }
+        let old: Vec<Value> = self
+            .old_entries(id)
+            .iter()
+            .filter_map(|(path, keys)| read_entry(path, keys))
+            .collect();
+        if old.iter().any(is_legacy_electron_mcp_entry) {
+            return McpClientStatus::LegacyOutdated;
+        }
+        if !old.is_empty() {
+            return McpClientStatus::OldLocation;
+        }
+        let installed = match id {
+            McpClientId::Claude => self.claude_store_package().is_some(),
+            McpClientId::VsCode => self.vscode_user_dir().is_dir(),
+            _ => false,
+        };
+        if installed {
+            McpClientStatus::NotConfigured
+        } else {
+            status
+        }
+    }
+
+    /// Writes the entry to the file the client reads, then removes it from old files so the
+    /// client does not see it twice.
+    fn install(&self, id: McpClientId, mcp_bin_path: &Path) -> Result<PathBuf> {
+        let path = self.config_path(id);
+        write_mcp_config_at(&path, client_format(id), None, mcp_bin_path)?;
+        for (old, keys) in self.old_entries(id) {
+            remove_entry_at(&old, keys).map_err(|e| {
+                anyhow!(
+                    "Glyph was added to {}, but its old entry in {} could not be removed: {e}",
+                    path.display(),
+                    old.display()
+                )
+            })?;
+        }
+        Ok(path)
+    }
+
+    fn migrate_legacy(&self, mcp_bin_path: &Path) -> Vec<(McpClientId, PathBuf)> {
+        if !mcp_bin_path.is_file() {
+            return Vec::new();
+        }
+        let mut upgraded = Vec::new();
+        for id in McpClientId::ALL {
+            if self.status(id) != McpClientStatus::LegacyOutdated {
+                continue;
             }
-            #[cfg(target_os = "macos")]
-            {
-                home.join("Library")
-                    .join("Application Support")
-                    .join("Claude")
-                    .join("claude_desktop_config.json")
-            }
-            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-            {
-                let _ = home;
-                config_roaming
-                    .join("Claude")
-                    .join("claude_desktop_config.json")
+            match self.install(id, mcp_bin_path) {
+                Ok(path) => upgraded.push((id, path)),
+                Err(e) => log::warn!("Failed migrating legacy MCP config: {e}"),
             }
         }
-        McpClientId::ClaudeCode => home.join(".claude.json"),
-        McpClientId::Cursor => home.join(".cursor").join("mcp.json"),
-        McpClientId::VsCode => {
-            #[cfg(target_os = "macos")]
-            {
-                home.join("Library")
-                    .join("Application Support")
-                    .join("Code")
-                    .join("User")
-                    .join("settings.json")
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                config_roaming
-                    .join("Code")
-                    .join("User")
-                    .join("settings.json")
-            }
-        }
-    };
-    Some(path)
+        upgraded
+    }
+}
+
+pub fn client_config_path(id: McpClientId) -> Option<PathBuf> {
+    Some(ClientDirs::system()?.config_path(id))
 }
 
 pub fn client_format(id: McpClientId) -> McpConfigFormat {
     match id {
-        McpClientId::VsCode => McpConfigFormat::VsCode,
+        McpClientId::VsCode => McpConfigFormat::Copilot,
         _ => McpConfigFormat::McpServers,
     }
+}
+
+/// The value at `keys` in a JSON config file, if the file can be read and has one.
+fn read_entry(path: &Path, keys: &[&str]) -> Option<Value> {
+    let text = fs::read_to_string(path).ok()?;
+    let document = parse_jsonc_document(strip_bom(&text)).ok()?;
+    value_at(&document, keys).cloned()
+}
+
+fn value_at<'a>(document: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter()
+        .try_fold(document, |v, key| v.get(key))
+        .filter(|v| !v.is_null())
 }
 
 /// Returns `true` if a `glyph_mcp` JSON entry invokes Node.js against a legacy Electron `mcp.js` entrypoint.
@@ -194,23 +321,13 @@ pub fn is_legacy_electron_mcp_entry(entry: &Value) -> bool {
 
 pub fn detect_client_status(config_path: &Path, format: McpConfigFormat) -> McpClientStatus {
     if config_path.exists() {
-        let parsed = fs::read_to_string(config_path)
-            .ok()
-            .and_then(|s| parse_jsonc_document(strip_bom(&s)).ok());
-        if let Some(v) = parsed {
-            let entry = match format {
-                McpConfigFormat::VsCode => &v["mcp"]["servers"]["glyph_mcp"],
-                _ => &v["mcpServers"]["glyph_mcp"],
-            };
-            if !entry.is_null() {
-                return if is_legacy_electron_mcp_entry(entry) {
-                    McpClientStatus::LegacyOutdated
-                } else {
-                    McpClientStatus::Configured
-                };
-            }
-        }
-        return McpClientStatus::NotConfigured;
+        let keys = mcp_entry_key_path(format, None);
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        return match read_entry(config_path, &keys) {
+            Some(entry) if is_legacy_electron_mcp_entry(&entry) => McpClientStatus::LegacyOutdated,
+            Some(_) => McpClientStatus::Configured,
+            None => McpClientStatus::NotConfigured,
+        };
     }
     if config_path.parent().is_some_and(Path::exists) {
         McpClientStatus::NotConfigured
@@ -220,19 +337,17 @@ pub fn detect_client_status(config_path: &Path, format: McpConfigFormat) -> McpC
 }
 
 pub fn scan_mcp_clients() -> Vec<McpClientInfo> {
+    let Some(dirs) = ClientDirs::system() else {
+        return Vec::new();
+    };
     McpClientId::ALL
         .iter()
-        .filter_map(|&id| {
-            let config_path = client_config_path(id)?;
-            let format = client_format(id);
-            let status = detect_client_status(&config_path, format);
-            Some(McpClientInfo {
-                id,
-                name: id.display_name(),
-                config_path,
-                format,
-                status,
-            })
+        .map(|&id| McpClientInfo {
+            id,
+            name: id.display_name(),
+            config_path: dirs.config_path(id),
+            format: client_format(id),
+            status: dirs.status(id),
         })
         .collect()
 }
@@ -249,55 +364,16 @@ pub fn build_config_snippet(
 }
 
 pub fn auto_install_mcp_client(id: McpClientId, mcp_bin_path: &Path) -> Result<PathBuf> {
-    let config_path =
-        client_config_path(id).ok_or_else(|| anyhow!("Unable to resolve user config directory"))?;
-    let format = client_format(id);
-    write_mcp_config_at(&config_path, format, None, mcp_bin_path)?;
-    Ok(config_path)
-}
-
-/// Upgrades an existing `LegacyOutdated` Electron v2 MCP config entry in-place to `mcp_bin_path`.
-pub fn migrate_legacy_config_at(
-    config_path: &Path,
-    format: McpConfigFormat,
-    mcp_bin_path: &Path,
-) -> Result<bool> {
-    if !mcp_bin_path.is_file() {
-        return Ok(false);
-    }
-    if detect_client_status(config_path, format) != McpClientStatus::LegacyOutdated {
-        return Ok(false);
-    }
-    write_mcp_config_at(config_path, format, None, mcp_bin_path)?;
-    Ok(true)
+    ClientDirs::system()
+        .ok_or_else(|| anyhow!("Unable to resolve user config directory"))?
+        .install(id, mcp_bin_path)
 }
 
 /// Scans known MCP client config files and auto-migrates any legacy Electron v2 `mcp.js` entries.
 pub fn migrate_legacy_mcp_clients(mcp_bin_path: &Path) -> Vec<(McpClientId, PathBuf)> {
-    if !mcp_bin_path.is_file() {
-        return Vec::new();
-    }
-    let mut upgraded = Vec::new();
-    for &id in &McpClientId::ALL {
-        let Some(config_path) = client_config_path(id) else {
-            continue;
-        };
-        if !config_path.exists() {
-            continue;
-        }
-        let format = client_format(id);
-        match migrate_legacy_config_at(&config_path, format, mcp_bin_path) {
-            Ok(true) => upgraded.push((id, config_path)),
-            Ok(false) => {}
-            Err(e) => {
-                log::warn!(
-                    "Failed migrating legacy MCP config {}: {e}",
-                    config_path.display()
-                );
-            }
-        }
-    }
-    upgraded
+    ClientDirs::system()
+        .map(|dirs| dirs.migrate_legacy(mcp_bin_path))
+        .unwrap_or_default()
 }
 
 /// Suffix marker of the backup written next to a client config before Glyph changes it:
@@ -322,36 +398,7 @@ pub fn write_mcp_config_at(
     let entry = mcp_entry_value(format, &cmd);
     let key_path = mcp_entry_key_path(format, custom_key);
 
-    // Edit the real file when the config is a symlink (dotfile managers), not the link itself.
-    let target_path = match fs::symlink_metadata(config_path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            fs::canonicalize(config_path).with_context(|| {
-                format!(
-                    "Could not resolve the link {}. Nothing was changed.",
-                    config_path.display()
-                )
-            })?
-        }
-        Ok(_) => config_path.to_path_buf(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => config_path.to_path_buf(),
-        Err(e) => {
-            return Err(anyhow!(
-                "Could not inspect {}: {e}. The file was not changed.",
-                config_path.display()
-            ))
-        }
-    };
-
-    let original: Option<Vec<u8>> = match fs::read(&target_path) {
-        Ok(bytes) => Some(bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            return Err(anyhow!(
-                "Could not read {}: {e}. The file was not changed.",
-                target_path.display()
-            ))
-        }
-    };
+    let (target_path, original) = read_config_target(config_path)?;
 
     let Some(original) = original else {
         if let Some(parent) = target_path.parent() {
@@ -425,6 +472,84 @@ pub fn write_mcp_config_at(
     out.push_str(bom);
     out.push_str(&new_body);
     write_file_atomic(&target_path, out.as_bytes(), Some(&target_path))
+}
+
+/// The file to edit and its bytes, or `None` if it does not exist yet.
+fn read_config_target(config_path: &Path) -> Result<(PathBuf, Option<Vec<u8>>)> {
+    // Edit the real file when the config is a symlink (dotfile managers), not the link itself.
+    let target_path = match fs::symlink_metadata(config_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(config_path).with_context(|| {
+                format!(
+                    "Could not resolve the link {}. Nothing was changed.",
+                    config_path.display()
+                )
+            })?
+        }
+        Ok(_) => config_path.to_path_buf(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => config_path.to_path_buf(),
+        Err(e) => {
+            return Err(anyhow!(
+                "Could not inspect {}: {e}. The file was not changed.",
+                config_path.display()
+            ))
+        }
+    };
+
+    let original: Option<Vec<u8>> = match fs::read(&target_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(anyhow!(
+                "Could not read {}: {e}. The file was not changed.",
+                target_path.display()
+            ))
+        }
+    };
+    Ok((target_path, original))
+}
+
+/// Removes the value at `keys` from another application's JSON config file, with the same
+/// care as [`write_mcp_config_at`]. Returns whether the file was changed; a file that does
+/// not have the entry is left alone, whatever it contains.
+fn remove_entry_at(config_path: &Path, keys: &[&str]) -> Result<bool> {
+    let (target_path, original) = read_config_target(config_path)?;
+    let Some(original) = original else {
+        return Ok(false);
+    };
+    let name = keys.last().copied().unwrap_or_default();
+    let text = String::from_utf8_lossy(&original);
+    if !text.contains(name) {
+        return Ok(false);
+    }
+    let refuse = || {
+        anyhow!("the file could not be edited safely and was left unchanged; remove {name} by hand")
+    };
+    let text = std::str::from_utf8(&original).map_err(|_| refuse())?;
+    let body = strip_bom(text);
+    let mut expected = parse_jsonc_document(body).map_err(|_| refuse())?;
+    if value_at(&expected, keys).is_none() {
+        return Ok(false);
+    }
+    if let Some(parent) = keys[..keys.len() - 1]
+        .iter()
+        .try_fold(&mut expected, |v, key| v.get_mut(key))
+        .and_then(Value::as_object_mut)
+    {
+        parent.remove(name);
+    }
+    let edited = jsonc_remove_path(body, keys).map_err(|_| refuse())?;
+    if parse_jsonc_document(&edited).ok().as_ref() != Some(&expected) {
+        return Err(refuse());
+    }
+    write_config_backup(&target_path, &original)?;
+    let bom = &text[..text.len() - body.len()];
+    write_file_atomic(
+        &target_path,
+        format!("{bom}{edited}").as_bytes(),
+        Some(&target_path),
+    )?;
+    Ok(true)
 }
 
 fn write_config_backup(target: &Path, original: &[u8]) -> Result<PathBuf> {
@@ -880,8 +1005,78 @@ fn jsonc_set_path(text: &str, path: &[&str], value: &Value) -> Result<String> {
     bail!("empty key path")
 }
 
+/// Returns `text` without the member at `path`. Comments and all other members stay.
+fn jsonc_remove_path(text: &str, path: &[&str]) -> Result<String> {
+    let b = text.as_bytes();
+    let (name, parents) = path.split_last().context("empty key path")?;
+    let mut obj = jsonc_scan_object(b, jsonc_skip_trivia(b, 0)?)?;
+    for key in parents {
+        let member = obj.members.iter().rev().find(|m| m.key == *key);
+        let start = member.context("key not found")?.value_start;
+        if b.get(start) != Some(&b'{') {
+            bail!("'{key}' is not an object");
+        }
+        obj = jsonc_scan_object(b, start)?;
+    }
+    let at = obj
+        .members
+        .iter()
+        .position(|m| m.key == *name)
+        .context("key not found")?;
+    let member = &obj.members[at];
+
+    // The comma to drop is the one after the member or, for the last member, before it.
+    let after = jsonc_skip_trivia(b, member.value_end)?;
+    let comma = if b.get(after) == Some(&b',') {
+        Some(after)
+    } else if at > 0 {
+        Some(jsonc_skip_trivia(b, obj.members[at - 1].value_end)?)
+    } else {
+        None
+    };
+
+    let mut start = member.key_start;
+    let mut end = member.value_end;
+    let mut other_comma = comma;
+    if comma.is_some_and(|c| c >= end && text[end..c].trim().is_empty()) {
+        end = after + 1;
+        other_comma = None;
+    }
+    // Take the whole line when nothing else is on it.
+    let line_end = text[end..].find('\n').map_or(text.len(), |n| end + n + 1);
+    if only_whitespace_before_on_line(text, start) && text[end..line_end].trim().is_empty() {
+        start = text[..start].rfind('\n').map_or(0, |n| n + 1);
+        end = line_end;
+    }
+
+    let mut out = String::with_capacity(text.len());
+    match other_comma {
+        Some(c) if c < start => {
+            out.push_str(&text[..c]);
+            out.push_str(&text[c + 1..start]);
+            out.push_str(&text[end..]);
+        }
+        Some(c) => {
+            out.push_str(&text[..start]);
+            out.push_str(&text[end..c]);
+            out.push_str(&text[c + 1..]);
+        }
+        None => {
+            out.push_str(&text[..start]);
+            out.push_str(&text[end..]);
+        }
+    }
+    Ok(out)
+}
+
 fn mcp_entry_value(format: McpConfigFormat, cmd: &str) -> Value {
     match format {
+        McpConfigFormat::Copilot => json!({
+            "type": "stdio",
+            "command": cmd,
+            "args": [],
+            "tools": ["*"]
+        }),
         McpConfigFormat::VsCode => json!({
             "type": "stdio",
             "command": cmd,
@@ -897,8 +1092,8 @@ fn mcp_entry_value(format: McpConfigFormat, cmd: &str) -> Value {
 /// Object keys from the document root down to and including `glyph_mcp`.
 fn mcp_entry_key_path(format: McpConfigFormat, custom_key: Option<&str>) -> Vec<String> {
     let mut path: Vec<String> = match format {
-        McpConfigFormat::VsCode => vec!["mcp".to_string(), "servers".to_string()],
-        McpConfigFormat::McpServers => vec!["mcpServers".to_string()],
+        McpConfigFormat::VsCode => vec!["servers".to_string()],
+        McpConfigFormat::McpServers | McpConfigFormat::Copilot => vec!["mcpServers".to_string()],
         McpConfigFormat::Custom => custom_key
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -918,50 +1113,19 @@ fn merge_mcp_entry(
     custom_key: Option<&str>,
     cmd: &str,
 ) -> Result<()> {
-    let entry = mcp_entry_value(format, cmd);
-
-    let obj = root
+    let mut cursor = root
         .as_object_mut()
         .ok_or_else(|| anyhow!("Root JSON config must be an object"))?;
-
-    match format {
-        McpConfigFormat::VsCode => {
-            let mcp = obj
-                .entry("mcp")
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| anyhow!("'mcp' key is not an object"))?;
-            let servers = mcp
-                .entry("servers")
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| anyhow!("'mcp.servers' key is not an object"))?;
-            servers.insert("glyph_mcp".to_string(), entry);
-        }
-        McpConfigFormat::Custom => {
-            let key_path = custom_key
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("mcpServers");
-            let mut cursor = obj;
-            for part in key_path.split('.').filter(|p| !p.is_empty()) {
-                cursor = cursor
-                    .entry(part)
-                    .or_insert_with(|| Value::Object(Map::new()))
-                    .as_object_mut()
-                    .ok_or_else(|| anyhow!("'{part}' is not an object in JSON config"))?;
-            }
-            cursor.insert("glyph_mcp".to_string(), entry);
-        }
-        McpConfigFormat::McpServers => {
-            let servers = obj
-                .entry("mcpServers")
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| anyhow!("'mcpServers' key is not an object"))?;
-            servers.insert("glyph_mcp".to_string(), entry);
-        }
+    let mut keys = mcp_entry_key_path(format, custom_key);
+    let name = keys.pop().context("empty key path")?;
+    for key in keys {
+        cursor = cursor
+            .entry(key.as_str())
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("'{key}' key is not an object"))?;
     }
+    cursor.insert(name, mcp_entry_value(format, cmd));
     Ok(())
 }
 
@@ -1004,7 +1168,7 @@ mod tests {
         )
         .unwrap();
         let v2: Value = serde_json::from_str(&fs::read_to_string(&p2).unwrap()).unwrap();
-        assert_eq!(v2["mcp"]["servers"]["glyph_mcp"]["type"], "stdio");
+        assert_eq!(v2["servers"]["glyph_mcp"]["type"], "stdio");
 
         let p3 = dir.join("custom.json");
         write_mcp_config_at(
@@ -1047,7 +1211,9 @@ mod tests {
         });
         assert!(!is_legacy_electron_mcp_entry(&rust_entry));
 
-        let legacy_cfg = dir.join("antigravity.json");
+        let dirs = client_dirs(&dir);
+        let legacy_cfg = dirs.config_path(McpClientId::Antigravity);
+        fs::create_dir_all(legacy_cfg.parent().unwrap()).unwrap();
         fs::write(
             &legacy_cfg,
             serde_json::to_string_pretty(&json!({
@@ -1064,9 +1230,10 @@ mod tests {
             McpClientStatus::LegacyOutdated
         );
 
-        let migrated =
-            migrate_legacy_config_at(&legacy_cfg, McpConfigFormat::McpServers, &fake_bin).unwrap();
-        assert!(migrated);
+        assert_eq!(
+            dirs.migrate_legacy(&fake_bin),
+            [(McpClientId::Antigravity, legacy_cfg.clone())]
+        );
         assert_eq!(
             detect_client_status(&legacy_cfg, McpConfigFormat::McpServers),
             McpClientStatus::Configured
@@ -1081,12 +1248,11 @@ mod tests {
         );
 
         // Second migration call is a no-op once already upgraded to Rust binary
-        assert!(
-            !migrate_legacy_config_at(&legacy_cfg, McpConfigFormat::McpServers, &fake_bin).unwrap()
-        );
+        assert!(dirs.migrate_legacy(&fake_bin).is_empty());
 
-        // Dev src/mcp/index.js variant in VS Code format also detected
-        let vs_cfg = dir.join("settings.json");
+        // Dev src/mcp/index.js variant, in the settings.json VS Code used at the time
+        let vs_cfg = dirs.vscode_user_dir().join("settings.json");
+        fs::create_dir_all(vs_cfg.parent().unwrap()).unwrap();
         fs::write(
             &vs_cfg,
             serde_json::to_string_pretty(&json!({
@@ -1104,14 +1270,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            detect_client_status(&vs_cfg, McpConfigFormat::VsCode),
+            dirs.status(McpClientId::VsCode),
             McpClientStatus::LegacyOutdated
         );
-        assert!(migrate_legacy_config_at(&vs_cfg, McpConfigFormat::VsCode, &fake_bin).unwrap());
+        assert_eq!(dirs.migrate_legacy(&fake_bin).len(), 1);
         assert_eq!(
-            detect_client_status(&vs_cfg, McpConfigFormat::VsCode),
+            dirs.status(McpClientId::VsCode),
             McpClientStatus::Configured
         );
+        assert!(!fs::read_to_string(&vs_cfg).unwrap().contains("glyph_mcp"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1120,6 +1287,180 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("glyph_mcp_{tag}_{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Client folders below a temporary folder, never the real ones.
+    fn client_dirs(root: &Path) -> ClientDirs {
+        ClientDirs {
+            home: root.join("home"),
+            config: root.join("config"),
+            store_packages: Some(root.join("Packages")),
+            copilot_home: None,
+        }
+    }
+
+    fn write(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    const BIN: &str = "/opt/glyph-mcp";
+
+    #[test]
+    fn claude_desktop_uses_the_store_file_only_when_it_would_not_hide_settings() {
+        let root = temp_dir("claude_store");
+        let dirs = client_dirs(&root);
+        let regular = root.join("config/Claude/claude_desktop_config.json");
+        let package = root.join("Packages/Claude_pzs8sxrjxfjjc");
+        let private = package.join("LocalCache/Roaming/Claude/claude_desktop_config.json");
+        let path = || dirs.config_path(McpClientId::Claude);
+        let status = || dirs.status(McpClientId::Claude);
+
+        // Nothing installed.
+        assert_eq!(path(), regular);
+        assert_eq!(status(), McpClientStatus::NotInstalled);
+
+        // The Store app is there but has no settings yet.
+        fs::create_dir_all(&package).unwrap();
+        assert_eq!(path(), private);
+        assert_eq!(status(), McpClientStatus::NotConfigured);
+
+        // Only the regular file exists: a new private file would hide it.
+        write(&regular, r#"{"mcpServers":{"other":{"command":"x"}}}"#);
+        assert_eq!(path(), regular);
+        assert!(!private.exists());
+        dirs.install(McpClientId::Claude, Path::new(BIN)).unwrap();
+        assert!(!private.exists());
+        assert_eq!(status(), McpClientStatus::Configured);
+
+        // Both exist: the app reads the private one, so that is the one that counts.
+        write(&private, r#"{"theme":"dark"}"#);
+        assert_eq!(path(), private);
+        assert_eq!(status(), McpClientStatus::NotConfigured);
+        let before = fs::read(&regular).unwrap();
+        dirs.install(McpClientId::Claude, Path::new(BIN)).unwrap();
+        assert_eq!(status(), McpClientStatus::Configured);
+        assert_eq!(fs::read(&regular).unwrap(), before);
+        let saved = parse_jsonc_document(&fs::read_to_string(&private).unwrap()).unwrap();
+        assert_eq!(saved["theme"], "dark");
+        assert_eq!(backups(private.parent().unwrap()).len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vscode_entry_goes_to_the_copilot_file_and_leaves_no_duplicate() {
+        let root = temp_dir("vscode");
+        let dirs = client_dirs(&root);
+        let user = root.join("config/Code/User");
+        let target = root.join("home/.copilot/mcp-config.json");
+        assert_eq!(
+            dirs.status(McpClientId::VsCode),
+            McpClientStatus::NotInstalled
+        );
+        fs::create_dir_all(&user).unwrap();
+        assert_eq!(
+            dirs.status(McpClientId::VsCode),
+            McpClientStatus::NotConfigured
+        );
+
+        let settings = "{\n  // look\n  \"editor.fontSize\": 14,\n  \"mcp\": {\n    \"servers\": {\n      \"other\": { \"command\": \"a\" },\n      \"glyph_mcp\": { \"command\": \"b\" }\n    }\n  },\n}\n";
+        let profile = "{\n  \"servers\": {\n    \"glyph_mcp\": { \"command\": \"b\" }, // ours\n    \"other\": { \"command\": \"a\" }\n  }\n}\n";
+        write(&user.join("settings.json"), settings);
+        write(&user.join("mcp.json"), profile);
+        assert_eq!(
+            dirs.status(McpClientId::VsCode),
+            McpClientStatus::OldLocation
+        );
+        // A working entry is moved only when the person asks for it.
+        let bin = root.join("glyph-mcp");
+        fs::write(&bin, "stub").unwrap();
+        assert!(dirs.migrate_legacy(&bin).is_empty());
+
+        let written = dirs.install(McpClientId::VsCode, Path::new(BIN)).unwrap();
+        assert_eq!(written, target);
+        assert_eq!(
+            dirs.status(McpClientId::VsCode),
+            McpClientStatus::Configured
+        );
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(
+            saved["mcpServers"]["glyph_mcp"],
+            json!({"type": "stdio", "command": BIN, "args": [], "tools": ["*"]})
+        );
+
+        let after = fs::read_to_string(user.join("settings.json")).unwrap();
+        assert_eq!(
+            after,
+            settings.replace(",\n      \"glyph_mcp\": { \"command\": \"b\" }", "")
+        );
+        let after = fs::read_to_string(user.join("mcp.json")).unwrap();
+        assert!(!after.contains("glyph_mcp") && after.contains("// ours"));
+        let parsed = parse_jsonc_document(&after).unwrap();
+        assert_eq!(parsed["servers"]["other"]["command"], "a");
+        assert_eq!(backups(&user).len(), 2);
+
+        // Again: nothing to do, no more backups.
+        dirs.install(McpClientId::VsCode, Path::new(BIN)).unwrap();
+        assert_eq!(backups(&user).len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vscode_honours_copilot_home_and_leaves_unparseable_old_files_alone() {
+        let root = temp_dir("vscode_bad");
+        let mut dirs = client_dirs(&root);
+        dirs.copilot_home = Some(root.join("custom"));
+        assert_eq!(
+            dirs.config_path(McpClientId::VsCode),
+            root.join("custom/mcp-config.json")
+        );
+
+        let settings = dirs.vscode_user_dir().join("settings.json");
+        // Broken, but nothing of Glyph's in it: not a reason to complain.
+        write(&settings, "{ broken");
+        dirs.install(McpClientId::VsCode, Path::new(BIN)).unwrap();
+
+        let broken = "{ \"mcp\": { \"servers\": { \"glyph_mcp\": ";
+        write(&settings, broken);
+        let err = dirs
+            .install(McpClientId::VsCode, Path::new(BIN))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("was added to") && err.contains("unchanged"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&settings).unwrap(), broken);
+        assert!(backups(settings.parent().unwrap()).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn removing_a_member_keeps_comments_and_valid_json() {
+        for (text, expected) in [
+            (r#"{"a":1}"#, r#"{}"#),
+            (r#"{"a":1,"b":2}"#, r#"{"b":2}"#),
+            (r#"{"b":2,"a":1}"#, r#"{"b":2}"#),
+            (r#"{"b":2,"a":1,}"#, r#"{"b":2,}"#),
+            (
+                r#"{"b":2 /* x */ ,"a":1 /* y */}"#,
+                r#"{"b":2 /* x */  /* y */}"#,
+            ),
+            (r#"{"a":1 /* x */ ,"b":2}"#, r#"{ /* x */ "b":2}"#),
+            (
+                "{\r\n  \"b\": 2,\r\n  \"a\": 1\r\n}",
+                "{\r\n  \"b\": 2\r\n}",
+            ),
+            (
+                "{\n  \"a\": {\n    \"x\": 1\n  },\n  // about b\n  \"b\": 2\n}",
+                "{\n  // about b\n  \"b\": 2\n}",
+            ),
+        ] {
+            let out = jsonc_remove_path(text, &["a"]).unwrap();
+            assert_eq!(out, expected, "{text}");
+            assert!(parse_jsonc_document(&out).unwrap().get("a").is_none());
+        }
     }
 
     fn entries(dir: &Path) -> Vec<String> {
@@ -1169,11 +1510,8 @@ mod tests {
         assert_eq!(parsed["editor.fontSize"], 14);
         assert_eq!(parsed["files.exclude"]["**/.git"], true);
         assert_eq!(parsed["zeta.first"], json!([1, 2, 3]));
-        assert_eq!(parsed["mcp"]["servers"]["glyph_mcp"]["type"], "stdio");
-        assert_eq!(
-            parsed["mcp"]["servers"]["glyph_mcp"]["command"],
-            "/opt/glyph-mcp"
-        );
+        assert_eq!(parsed["servers"]["glyph_mcp"]["type"], "stdio");
+        assert_eq!(parsed["servers"]["glyph_mcp"]["command"], "/opt/glyph-mcp");
         assert_eq!(
             detect_client_status(&cfg, McpConfigFormat::VsCode),
             McpClientStatus::Configured
@@ -1207,7 +1545,7 @@ mod tests {
         assert!(replaced.contains("/* keep me */"));
         let parsed = parse_jsonc_document(&replaced).unwrap();
         assert_eq!(
-            parsed["mcp"]["servers"]["glyph_mcp"]["command"],
+            parsed["servers"]["glyph_mcp"]["command"],
             "/usr/bin/glyph-mcp"
         );
         assert_eq!(parsed["alpha.second"], "x");

@@ -471,6 +471,124 @@ impl From<&ServerEntry> for ServerSummary {
     }
 }
 
+/// The sign-in method a saved server really uses, for display. A `Password` server tries its
+/// password first and an attached key after it, so one that has a key and no password is a
+/// key server. Follows the same inheritance as `VaultManager::get_connection_config`.
+/// `key_exists` says whether a Vault SSH key id is in this vault.
+pub fn effective_auth_method(
+    server: &ServerSummary,
+    groups: &[HostGroup],
+    identities: &[IdentitySummary],
+    key_exists: impl Fn(&str) -> bool,
+) -> AuthMethod {
+    let attached = |method: AuthMethod, id: &Option<String>, path: &str| match id {
+        Some(id) if method == AuthMethod::VaultKey || key_exists(id) => Some(AuthMethod::VaultKey),
+        _ if !path.trim().is_empty() => Some(AuthMethod::KeyFile),
+        _ => None,
+    };
+    let mut method = server.auth_method;
+    let mut has_password = server.has_password;
+    let mut key = attached(method, &server.ssh_key_id, &server.private_key_path);
+
+    let mut identity_ids: Vec<&str> = server.identity_id.as_deref().into_iter().collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut next = server.group_id.as_deref();
+    while let Some(group) = next
+        .filter(|id| seen.insert(*id))
+        .and_then(|id| groups.iter().find(|g| g.id == id))
+    {
+        identity_ids.extend(group.identity_id.as_deref());
+        next = group.parent_id.as_deref();
+    }
+    for identity in identity_ids
+        .iter()
+        .filter_map(|id| identities.iter().find(|i| i.id == *id))
+    {
+        has_password |= identity.has_password;
+        if key.is_none() {
+            key = attached(
+                identity.auth_method,
+                &identity.ssh_key_id,
+                &identity.private_key_path,
+            );
+            if method == AuthMethod::Password {
+                method = identity.auth_method;
+            }
+        }
+    }
+
+    match method {
+        AuthMethod::Agent => AuthMethod::Agent,
+        AuthMethod::Password if has_password => AuthMethod::Password,
+        AuthMethod::Password => key.unwrap_or(AuthMethod::Password),
+        // Set to use a key, but none is attached: the password is what is left.
+        _ if key.is_none() && has_password => AuthMethod::Password,
+        _ => method,
+    }
+}
+
+/// What one server puts into a `.glyph` export, so the person can be told before exporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportItem {
+    pub server_id: String,
+    pub name: String,
+    pub has_password: bool,
+    /// An SSH key or key file is attached. Private keys are never part of the export.
+    pub key_left_out: bool,
+    /// Id and name of the jump host the server connects through.
+    pub jump_host: Option<(String, String)>,
+}
+
+/// What the person should know before exporting `items`, one sentence group per entry.
+pub fn describe_export(items: &[&ExportItem]) -> Vec<String> {
+    let mut out = Vec::new();
+    let with_password = items.iter().filter(|i| i.has_password).count();
+    if with_password > 0 {
+        out.push(format!(
+            "The file will contain the saved passwords of {with_password} server(s). Anyone who \
+             has the file and its password can read them."
+        ));
+    }
+    let keys: Vec<&str> = items
+        .iter()
+        .filter(|i| i.key_left_out)
+        .map(|i| i.name.as_str())
+        .collect();
+    if !keys.is_empty() {
+        out.push(format!(
+            "SSH private keys are not included. The key must be added by hand on the other \
+             computer for: {}.",
+            keys.join(", ")
+        ));
+    }
+    for item in items {
+        if let Some((id, jump)) = &item.jump_host {
+            if !items.iter().any(|i| &i.server_id == id) {
+                out.push(format!(
+                    "{} connects through the jump host {jump}, which is not in this export.",
+                    item.name
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Result of importing servers from a `.glyph` file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    pub added: usize,
+    /// Servers that need attention, each with what is missing.
+    pub missing: Vec<ImportedServerNotes>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedServerNotes {
+    pub server_id: String,
+    pub name: String,
+    pub notes: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ServerConfigInput {
     pub id: Option<String>,
@@ -549,6 +667,9 @@ pub struct ConnectionConfig {
     pub env_vars: Vec<(String, String)>,
     #[serde(default)]
     pub port_knock: Vec<PortKnockStep>,
+    /// Why an attached key that is not required was left out. Shown only if login fails.
+    #[serde(default)]
+    pub skipped_key: Option<String>,
 }
 
 impl std::fmt::Debug for ConnectionConfig {
@@ -576,6 +697,7 @@ impl std::fmt::Debug for ConnectionConfig {
             .field("keepalive_secs", &self.keepalive_secs)
             .field("env_vars", &env_names)
             .field("port_knock_steps", &self.port_knock.len())
+            .field("skipped_key", &self.skipped_key)
             .finish()
     }
 }
@@ -597,6 +719,7 @@ impl Default for ConnectionConfig {
             keepalive_secs: default_keepalive(),
             env_vars: Vec::new(),
             port_knock: Vec::new(),
+            skipped_key: None,
         }
     }
 }

@@ -520,6 +520,8 @@ pub fn plan_connection(
     if let Some(key) = key_override {
         if !key.trim().is_empty() {
             cfg.private_key_path = Some(key);
+            // Asked for on the command line: use it first and report a problem with it.
+            cfg.auth_method = AuthMethod::KeyFile;
         }
     }
     if let Some(p) = port_override {
