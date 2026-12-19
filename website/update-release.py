@@ -1,6 +1,7 @@
 """Prepares the site's files. Render runs this on every deploy.
 
-public/code.json       lines per crate and number of tests, counted from crates/
+public/code.json       lines per crate and per file, and number of tests, counted
+                       from crates/
 public/releases.json   the copy of the release list used when a visitor's browser
                        cannot reach GitHub; kept as it is if GitHub does not answer
 public/*.html          scripts and styles get a ?v= made from their content, so a
@@ -33,13 +34,15 @@ def trim(release):
 
 
 def count_code():
-    lines, tests = {}, 0
+    lines, files, tests = {}, {}, 0
     for crate in sorted((SITE.parent / "crates").iterdir()):
-        for file in crate.rglob("*.rs"):
+        for file in sorted(crate.rglob("*.rs")):
             text = file.read_text(encoding="utf-8")
-            lines[crate.name] = lines.get(crate.name, 0) + text.count("\n")
+            count = text.count("\n")
+            lines[crate.name] = lines.get(crate.name, 0) + count
+            files.setdefault(crate.name, {})[file.relative_to(crate).as_posix()] = count
             tests += len(re.findall(r"#\[(?:tokio::)?test\b", text))
-    result = json.dumps({"lines": lines, "tests": tests}, indent=1) + "\n"
+    result = json.dumps({"lines": lines, "tests": tests, "files": files}, indent=1) + "\n"
     (SITE / "public" / "code.json").write_text(result, encoding="utf-8", newline="\n")
     print(f"code.json: {sum(lines.values())} lines, {tests} tests")
 

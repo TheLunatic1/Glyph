@@ -19,7 +19,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/IBMPlexSans-Medium-Latin1.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/IBMPlexMono-Bold-Latin1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=1c470b56">
+<link rel="stylesheet" href="style.css?v=e65c3450">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -39,7 +39,7 @@
 </script>
 <script src="early.js?v=a3893942"></script>
 <script src="site.js?v=99d4df48" defer></script>
-<script src="home.js?v=5f4f3ef8" defer></script>
+<script src="home.js?v=d5843129" defer></script>
 </head>
 <body data-page="home">
 <a class="skip" href="#main">Skip to content</a>
@@ -337,14 +337,15 @@
   <h2 id="rust-h">Written in Rust</h2>
   <p class="rust-lead">The windows, the terminal, the SSH connection and the agent server are native programs. There is no web browser packed inside.</p>
   <h3 class="rust-sub"><span data-lines="total">78,158</span> lines, tests included, in seven parts</h3>
+  <p class="parts-note">Each tile is a source file, and longer files get more room. The smallest ones share a tile. Choose one to read it on GitHub.</p>
   <ul class="parts">
-    <li class="p1"><b>glyph-desktop</b><span><span data-lines="glyph-desktop">33,419</span> lines</span><p>The app and its windows</p></li>
-    <li class="p2"><b>glyph-core</b><span><span data-lines="glyph-core">24,377</span> lines</span><p>Vault, SSH, files, tunnels, sync</p></li>
-    <li class="p3"><b>glyph-api</b><span><span data-lines="glyph-api">5,579</span> lines</span><p>Local link between app and agents</p></li>
-    <li class="p4"><b>glyph-cli</b><span><span data-lines="glyph-cli">5,396</span> lines</span><p>Command line</p></li>
-    <li class="p5"><b>glyph-mcp</b><span><span data-lines="glyph-mcp">3,799</span> lines</span><p>Agent server</p></li>
-    <li class="p6"><b>glyph-terminal</b><span><span data-lines="glyph-terminal">2,873</span> lines</span><p>The terminal</p></li>
-    <li class="p7"><b>glyph-vnc</b><span><span data-lines="glyph-vnc">2,715</span> lines</span><p>Remote desktop</p></li>
+    <li class="p1"><b><a href="https://github.com/TheLunatic1/Glyph/tree/main/crates/glyph-desktop">glyph-desktop</a></b><span><span data-lines="glyph-desktop">33,419</span> lines</span><div class="files" data-files="glyph-desktop" aria-hidden="true"></div><p>The app and its windows</p></li>
+    <li class="p2"><b><a href="https://github.com/TheLunatic1/Glyph/tree/main/crates/glyph-core">glyph-core</a></b><span><span data-lines="glyph-core">24,377</span> lines</span><div class="files" data-files="glyph-core" aria-hidden="true"></div><p>Vault, SSH, files, tunnels, sync</p></li>
+    <li class="p3"><b><a href="https://github.com/TheLunatic1/Glyph/tree/main/crates/glyph-api">glyph-api</a></b><span><span data-lines="glyph-api">5,579</span> lines</span><div class="files" data-files="glyph-api" aria-hidden="true"></div><p>Local link between app and agents</p></li>
+    <li class="p4"><b><a href="https://github.com/TheLunatic1/Glyph/tree/main/crates/glyph-cli">glyph-cli</a></b><span><span data-lines="glyph-cli">5,396</span> lines</span><div class="files" data-files="glyph-cli" aria-hidden="true"></div><p>Command line</p></li>
+    <li class="p5"><b><a href="https://github.com/TheLunatic1/Glyph/tree/main/crates/glyph-mcp">glyph-mcp</a></b><span><span data-lines="glyph-mcp">3,799</span> lines</span><div class="files" data-files="glyph-mcp" aria-hidden="true"></div><p>Agent server</p></li>
+    <li class="p6"><b><a href="https://github.com/TheLunatic1/Glyph/tree/main/crates/glyph-terminal">glyph-terminal</a></b><span><span data-lines="glyph-terminal">2,873</span> lines</span><div class="files" data-files="glyph-terminal" aria-hidden="true"></div><p>The terminal</p></li>
+    <li class="p7"><b><a href="https://github.com/TheLunatic1/Glyph/tree/main/crates/glyph-vnc">glyph-vnc</a></b><span><span data-lines="glyph-vnc">2,715</span> lines</span><div class="files" data-files="glyph-vnc" aria-hidden="true"></div><p>Remote desktop</p></li>
   </ul>
   <ul class="rust-facts">
     <li><h3><span data-tests>393</span> automated tests</h3><p>They run on Windows, macOS and Linux before a release is built.</p></li>

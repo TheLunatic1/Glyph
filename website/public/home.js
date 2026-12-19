@@ -182,12 +182,89 @@
 }
 
 // --------------------------------------------------- Figures for the code ---
+// Fills a w by h box with one tile per item, each as large as its share and as
+// close to a square as possible (a "squarified" treemap). Largest item first.
+const tile = (items, w, h) => {
+  const out = [];
+  let x = 0, y = 0, i = 0;
+  let left = items.reduce((sum, item) => sum + item.size, 0);
+  while (i < items.length) {
+    const scale = (w * h) / left;
+    const side = Math.min(w, h);
+    let row = 0, worst = Infinity, end = i;
+    while (end < items.length) {
+      const sum = row + items[end].size * scale;
+      const deep = sum / side;
+      const now = Math.max(items[i].size * scale / deep / deep, deep * deep / (items[end].size * scale));
+      if (now > worst) break;
+      worst = now; row = sum; end += 1;
+    }
+    const deep = row / side;
+    const across = w >= h;
+    for (let at = 0; i < end; i += 1) {
+      const long = items[i].size * scale / deep;
+      out.push(across ? { item: items[i], x, y: y + at, w: deep, h: long } : { item: items[i], x: x + at, y, w: long, h: deep });
+      at += long;
+      left -= items[i].size;
+    }
+    if (across) { x += deep; w -= deep; } else { y += deep; h -= deep; }
+  }
+  return out;
+};
+// Whether a name fits when it wraps between words. Plex Mono letters are 0.6 of
+// the font size wide.
+const fits = (name, size, w, h) => {
+  const most = Math.floor(w / size / 0.6);
+  let rows = 1, used = -1;
+  for (const word of name.split(" ")) {
+    if (word.length > most) return false;
+    if (used + 1 + word.length > most) { rows += 1; used = word.length; } else used += 1 + word.length;
+  }
+  return rows * size * 1.3 <= h;
+};
+const drawFiles = (files) => {
+  const draw = (box) => {
+    const part = box.dataset.files;
+    const w = box.clientWidth, h = box.clientHeight;
+    if (!files[part] || !w || !h) return;
+    const all = Object.entries(files[part]).sort((a, b) => b[1] - a[1]);
+    // Files too small to point at share one tile.
+    const enough = all.reduce((sum, f) => sum + f[1], 0) * 900 / (w * h);
+    const big = all.filter((f) => f[1] >= enough), small = all.filter((f) => f[1] < enough);
+    const items = big.map(([path, size]) => ({
+      size, name: path.split("/").pop().replace(".rs", "").replaceAll("_", " "), about: `${path.replace(/^src\//, "")}, ${size.toLocaleString("en")} lines`,
+      href: `${REPO}/blob/main/crates/${part}/${path}`,
+    }));
+    if (small.length) {
+      const size = small.reduce((sum, f) => sum + f[1], 0);
+      const name = `${small.length} small ${small.length === 1 ? "file" : "files"}`;
+      // In a low box a narrow tile would be a sliver.
+      const least = h < 200 ? enough * Math.max(1, 30 * Math.min(w, h) / 900) : enough;
+      items.push({ size: Math.max(size, least), name, about: `${name}, ${size.toLocaleString("en")} lines`, href: `${REPO}/tree/main/crates/${part}` });
+      items.sort((a, b) => b.size - a.size);
+    }
+    box.replaceChildren(...tile(items, w, h).map((t) => {
+      const link = el("a", { href: t.item.href, title: t.item.about, tabIndex: -1 });
+      Object.assign(link.style, { left: `${t.x}px`, top: `${t.y}px`, width: `${t.w - 2}px`, height: `${t.h - 2}px` });
+      const size = [20, 16, 13, 11].find((s) => fits(t.item.name, s, t.w - 15, t.h - 9));
+      if (size) {
+        link.textContent = t.item.name;
+        link.style.fontSize = `${size}px`;
+      }
+      return link;
+    }));
+  };
+  const watch = new ResizeObserver((seen) => seen.forEach((s) => draw(s.target)));
+  $$("[data-files]").forEach((box) => watch.observe(box));
+};
+
 // code.json is counted from the repository on each deploy (update-release.py).
-fetch("code.json", { cache: "no-cache" }).then((r) => r.json()).then(({ lines, tests }) => {
+fetch("code.json", { cache: "no-cache" }).then((r) => r.json()).then(({ lines, tests, files }) => {
   const total = Object.values(lines).reduce((a, b) => a + b, 0);
   for (const n of $$("[data-lines]")) {
     const count = n.dataset.lines === "total" ? total : lines[n.dataset.lines];
     if (count) n.textContent = count.toLocaleString("en");
   }
   if (tests) setText("[data-tests]", tests.toLocaleString("en"));
+  if (files) drawFiles(files);
 }).catch(() => { /* the figures written in the page stay */ });

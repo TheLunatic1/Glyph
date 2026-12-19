@@ -1,11 +1,105 @@
 [
  {
+  "tag_name": "v3.0.5",
+  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.5",
+  "published_at": "2026-12-19T19:27:32Z",
+  "draft": false,
+  "prerelease": false,
+  "body": "## v3.0.5 \u2014 Server Sharing, MCP Setup & Linux Compatibility Fixes\n\n**Linux:** the desktop app and command line need glibc 2.35 or newer. Built-in ZeroTier needs glibc 2.38 or newer. `ldd --version` shows yours.\n\n### Security\n- **Updated `serde_json` (1.0.157) and `p521` (0.14.1)** to the versions that fix RUSTSEC-2026-0649, -0650, -0659 and -0662.\n\n### Fixes\n- **The Linux desktop app starts on older systems again.** The 3.0.4 desktop app needed glibc 2.43, so it did not start on Ubuntu 24.04, Debian 13 or Linux Mint 22. Linux files are now built on Ubuntu 24.04 and need glibc 2.35 or newer; the release stops if a file needs more. Built-in ZeroTier needs glibc 2.38.\n- **A server shared as a `.glyph` file no longer arrives asking for an SSH key.** If a password server still had an old key attached, the importing computer stopped at the missing key and never tried the password. A server set to **Password (or Auto-Detect)** now signs in with its password first; an attached key is tried after it, and is skipped if it is missing or unreadable. Servers imported by earlier versions work without being edited. Servers that rely on their attached key keep working, and a server that is set to use a key still reports a missing key.\n- **Exports carry the login a server really uses:** username, port, password and jump host are filled in from its identity and groups. Previously a password stored in an identity was left out.\n- **Imports remove links that lead nowhere** (keys, identities, groups and jump hosts that are not in your vault), connect servers to jump hosts in the same file, and list what each server still needs.\n- **The export dialog and `glyph-cli` say what the file contains** before exporting: that it holds passwords, which servers' SSH keys are not included, and which jump hosts were not selected. A private key pasted into a server's key path field is no longer written to the file.\n- **The `KEY` badge and the edit form show the sign-in method that is really used.** Choosing **Password** in the host or identity form removes the attached key, and a key that is no longer in the vault is shown as missing instead of as \"None\".\n- **1-click MCP setup, Claude Desktop from the Microsoft Store:** Glyph now uses the app's own copy of `claude_desktop_config.json` when there is one, or when no regular file exists.\n- **1-click MCP setup, VS Code:** Glyph now writes to `~/.copilot/mcp-config.json` (or `$COPILOT_HOME`), the user file in the current VS Code documentation, instead of `settings.json`. Its old entry in `settings.json` or `mcp.json` is removed after a backup; until then Settings shows **Old location**.\n\n### Changes in behaviour\n- **Password before key:** on a server set to **Password (or Auto-Detect)** that has both a password and a key, the password is now tried first. If the saved password is out of date and the key is what works, choose the key as the sign-in method so that the old password is not sent on every connection.\n- **A server set to use a key, with no key and no password saved,** now stops with a message instead of trying the SSH agent. Choose **SSH Agent** for such a server.\n- **`glyph-cli connect --key`** now tries that key first and reports an error if it cannot be read.\n- **VS Code without the Copilot harness** does not read the new file. Use **Custom / Manual Config Writer** with the `servers` format and `Code/User/mcp.json` there.\n\n\n**Full Changelog**: https://github.com/TheLunatic1/Glyph/compare/v3.0.4...v3.0.5",
+  "assets": [
+   {
+    "name": "Glyph-Setup-3.0.5.exe",
+    "size": 18535604,
+    "digest": "sha256:119f332fdc97e4c6138ffcf5f1f84212f7b7db0823e36d10c6eae88537866e07",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-Setup-3.0.5.exe"
+   },
+   {
+    "name": "Glyph-v3.0.5-linux-x64-cli.tar.gz",
+    "size": 8393329,
+    "digest": "sha256:cb90f14c7e87e6e19990bcf972f349df2ec5ddd6abef4f38f12dd0cf463c1a69",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-linux-x64-cli.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.5-linux-x64.AppImage",
+    "size": 32676344,
+    "digest": "sha256:51ddcd5544462bf343dfa1a164052c2909c894fb0f4d47cdd99caafcf9397cf0",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-linux-x64.AppImage"
+   },
+   {
+    "name": "Glyph-v3.0.5-linux-x64.tar.gz",
+    "size": 34725289,
+    "digest": "sha256:266a8529e96137b1e9886ab996a3200f1f549699c05bf6616d76a7e0fc63df92",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-linux-x64.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.5-macos-universal-cli.tar.gz",
+    "size": 12972077,
+    "digest": "sha256:b2d50b8ea99d7564a124faa51e0016736419538bb472d2ff970fc37d0209c2d6",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-macos-universal-cli.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.5-macos-universal.dmg",
+    "size": 62967076,
+    "digest": "sha256:6c427bb7c6fdbadfcd603c1a397a54c88218c53c46849ccbc76603e9498f6cb7",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-macos-universal.dmg"
+   },
+   {
+    "name": "Glyph-v3.0.5-macos-universal.zip",
+    "size": 57486268,
+    "digest": "sha256:511a95003590d2b0cb70220211436bac1766cfcc507707a12ee0c8a0d3b8d2dc",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-macos-universal.zip"
+   },
+   {
+    "name": "Glyph-v3.0.5-windows-x64-cli.exe",
+    "size": 16096768,
+    "digest": "sha256:4ebababf5f669da24a8a88a89a06d7c4fb079f4769f5e51790978f9faa066232",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-windows-x64-cli.exe"
+   },
+   {
+    "name": "Glyph-v3.0.5-windows-x64.exe",
+    "size": 47016448,
+    "digest": "sha256:231df1e65eb3c05e4adc75b1fafcffa28e37bc15e075a81af08e0e12c1162ae8",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-windows-x64.exe"
+   },
+   {
+    "name": "Glyph-v3.0.5-windows-x64.zip",
+    "size": 26455088,
+    "digest": "sha256:f4f7942e201aea049240acecf8a0bfc2306e9a2fc689866f7b18d9d7e795a279",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-windows-x64.zip"
+   },
+   {
+    "name": "latest-linux.yml",
+    "size": 30235,
+    "digest": "sha256:0578a9e045cf2afeba35f74ba49299fb34d01499e8f4f33430ea04d9ca14f863",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/latest-linux.yml"
+   },
+   {
+    "name": "latest-mac.yml",
+    "size": 30399,
+    "digest": "sha256:5e8c2554e0820b4a687f5be3a57d345d971bbb936f0d1b632c4102f560017614",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/latest-mac.yml"
+   },
+   {
+    "name": "latest.yml",
+    "size": 30215,
+    "digest": "sha256:f122e2757890e613ed0b1260477ed83c3cda2d64b64f78f2f2f3de24d4337d6b",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/latest.yml"
+   },
+   {
+    "name": "SHA256SUMS.txt",
+    "size": 975,
+    "digest": "sha256:0aa22e3124df88530addcfd83c2c9bfc35a42b77d6d4ec2746f9fd26a61b1dd5",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/SHA256SUMS.txt"
+   }
+  ]
+ },
+ {
   "tag_name": "v3.0.4",
   "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.4",
   "published_at": "2026-12-06T12:38:11Z",
   "draft": false,
   "prerelease": false,
-  "body": "## v3.0.4 \u2014 Vault Safety, Agent Access Controls & Reliability Fixes\n\n> **Before you update:** update `glyph-desktop`, `glyph-cli` and `glyph-mcp` together, and **update every computer that uses Sync before syncing again**. This version writes a new sync snapshot format and, on computers without a keychain, a new key-file format that Glyph 3.0.3 cannot read: a 3.0.3 device will report a wrong sync password until it is updated (see *Changes in behaviour*). `.glyph` server exports are unchanged and still open in older versions and in Glyph Mobile.\n\n### Security\n- **AI agents (MCP) now have an access level.** **Settings \u2192 AI Agents (MCP) \u2192 Agent access** is `Off`, `Read-only` or `Full` (stored in `~/.glyph/agent_access.json`). New installations start at `Read-only`; installations that already had an MCP client set up for Glyph start at `Full`. Read-only agents can list and read, but cannot run commands, change files, start tunnels or act on containers.\n- **Agents can no longer trust a server's host key on their own.** A connection started by an agent to a server whose key Glyph has never seen is refused with the fingerprint and a request to connect once in the app; a changed key is always refused. You can allow first-use trust for agents in Settings.\n- **The agent API stops while the App Lock is on.** Every request is answered with \"locked\" until you unlock.\n- **The API token is replaced every time Glyph starts**, and `glyph-mcp` checks that the program on the API port knows the token before sending it. Requests from web pages (an `Origin` header) or with a non-local `Host` are refused, and `glyph-mcp` refuses a `GLYPH_API_URL` that is not on this computer.\n- **Agent reverse tunnels are limited to loopback** on both ends unless you allow more in Settings.\n- **Updates fail closed.** An update is installed only if its SHA-256 is listed in the release's `SHA256SUMS.txt` and matches, checked after the download and again just before it runs. Previously a missing checksum file meant installing without a check. This is an integrity check; releases are still not signed. `glyph-cli update` stages files in a private, randomly named directory.\n- **`install.sh` fails closed too**: no checksum, no install (`--insecure-skip-checksum` exists for the case where no checksum is published). It no longer replaces an unrelated file named `glyph`.\n- **WebDAV sync requires `https://`.** Plain `http://` is allowed for `localhost`, or after you tick **Allow an http:// address** in Settings (or set `GLYPH_SYNC_ALLOW_INSECURE_HTTP=1`), because the WebDAV password would otherwise be sent unencrypted.\n- **No more second vault key.** If the keychain is unavailable or empty, Glyph no longer creates a new key and splits your vault between two keys; it uses the existing key file or stops with an explanation and changes nothing.\n- **Fallback key file:** on computers without a keychain, the key file no longer pretends to be encrypted with a key derived from your user and host name. It is now protected by file permissions only, or by a passphrase if you set `GLYPH_VAULT_PASSPHRASE`. Changing your user or host name no longer locks you out.\n- **App Lock:** wrong passcodes are slowed down after 5 attempts (30 seconds, doubling up to 15 minutes, also across restarts), in the desktop app and `glyph-cli`. New passcodes need at least 8 characters. While locked, the tray's server list is disabled, user actions are ignored and typed passwords in open forms are cleared. The App Lock is still a screen, not encryption.\n- **Copied secrets** are removed from the clipboard after 30 seconds (if the clipboard still holds them) and are excluded from clipboard history where the OS allows it.\n- **Links from the network** (for example a tunnel's URL) are opened only if they are plain `http://` or `https://` addresses.\n- **Downloads to a local folder** clean up server-supplied file names (no path separators, `..`, drive letters or Windows device names) and ask before replacing an existing file.\n- **Remote (`-R`) tunnels** started from the Tunnels page now ask the server to listen on `127.0.0.1` unless you enter another address.\n- **The TUI's background Stats and Docker panes** no longer accept and save unknown host keys. `glyph-cli` refuses unknown and changed keys when it has no terminal to ask on, and `--trust-host` never accepts a changed key without confirmation.\n- **The bundled `libzt.dll`** is checked against its recorded SHA-256 at build time, and the copy Glyph extracts at runtime is checked before it is loaded. A `GLYPH_LIBZT_PATH` override must be an absolute path in release builds.\n- **Container IDs** that could be read as command options are rejected.\n- **Release pipeline:** a release is built only after the full CI passes for that commit; all GitHub Actions are pinned to commit hashes; build jobs have read-only access; the tag is created only after every file and `SHA256SUMS.txt` are verified; published files are never replaced. `cargo-deny` and Dependabot now watch dependencies.\n\n### Fixes\n- **A damaged vault file is no longer treated as empty** (and then overwritten). Glyph shows an error, keeps a copy of the damaged file, and offers to restore the last good backup. Every save is atomic and keeps the previous file as `glyph_vault_v3.json.bak`. A vault written by a newer Glyph is refused instead of being overwritten.\n- **The desktop app and `glyph-cli` no longer overwrite each other's changes** to the vault, and the desktop app picks up CLI changes within a few seconds.\n- **Sync now carries edits and deletions** (newest change wins per record) and includes per-server secrets. Previously it only added items that were missing, so edits never arrived and deleted items came back. Known host keys and per-server command snippets are still not synced.\n- **Connecting:** closing the Connecting dialog now cancels the attempt, and opening a server that is already connecting or connected no longer starts a second session. The connection timeout no longer runs while you read a host-key prompt.\n- **One-time codes and other keyboard-interactive prompts** are shown to you (dialog in the desktop app, prompt in `glyph-cli`) instead of being answered with your password.\n- **Classic PEM private keys** (PKCS#1, PKCS#8, SEC1, such as AWS `.pem` files) and PuTTY `.ppk` keys can be used and imported.\n- **Disconnects:** a server window now stays open when the connection drops, keeps your terminal and unsaved editor text, and offers **Reconnect**. Tunnels release their local ports when a connection drops.\n- **Unsaved remote-file edits** are no longer lost when you go back, close the window, quit, install an update, or an agent acts on the same server: Glyph asks to save, discard or cancel. **Ctrl+S** saves.\n- **A failed or cancelled upload, save or download no longer destroys the file it was replacing**; the new file is written beside it and swapped in when complete.\n- **Remote commands can no longer hang forever:** commands have a time limit and an output limit, and copy, delete and container actions now report failure when the remote command fails instead of searching the output for \"error\".\n- **Terminal:** search no longer crashes in a session without scrollback; programs that query the terminal (cursor position, device attributes, colours) now get answers; bracketed paste and mouse reporting work in `vim`, `tmux`, `htop` and similar; the mouse wheel scrolls full-screen programs; double- and triple-click select a word or line; combining characters and dim text are drawn; highlights stay aligned after wide characters.\n- **Session recordings** no longer corrupt characters split across chunks, record the real terminal size and resizes, and never overwrite an existing file.\n- **VNC:** Ctrl+letter keys work, the mouse wheel no longer sticks, resizing the remote desktop no longer breaks the connection, server-supplied sizes are checked, the handshake has a 20-second limit, Hextile and ZRLE encodings are supported, and updates are requested only as fast as they are drawn.\n- **`glyph-cli exec`** exits with the remote command's exit status and writes remote stderr to stderr.\n- **TUI:** the App Lock passcode is asked once, before the full-screen interface starts, instead of inside it and repeatedly.\n- **Dashboard:** CPU no longer shows the logged-in user count on some hosts; disk usage shows the `/` filesystem instead of the first row of `df`; the statistics work when your login shell is not bash-like; the dashboard shows a waiting or \"unavailable\" state instead of 0 %; the \"shared hosting\" banner is gone.\n- **Hosts and groups:** choosing an identity no longer connects as `root` because the form pre-filled it; a group's default port now applies to its hosts; the tag filter matches tags inherited from groups; deleting a server that others use as a jump host warns you and clears those references.\n- **Importers:** PuTTY `.reg` files exported by `regedit` (UTF-16) are read; CSV handles quoted fields and a byte-order mark; OpenSSH config import follows `Include`, applies wildcard `Host` defaults, ignores `Match` blocks it cannot evaluate, uses the first value like OpenSSH, links `ProxyJump` hosts, and uses your local user name instead of `root`; SSH config export quotes values; DigitalOcean and Hetzner imports fetch every page.\n- **`.glyph` import** accepts files whose entries carry both `privateKey` and `privateKeyPath`.\n- **1-click MCP setup** no longer replaces a client configuration file it cannot parse. It edits only Glyph's entry, keeps comments, and saves a backup first.\n- **Updates:** pre-release versions are ordered correctly (`rc.10` after `rc.9`); if an update fails to apply after Glyph has quit, the old version is started again and the next launch says what went wrong.\n- **ZeroTier:** a first start that timed out can be retried without restarting Glyph; sockets are no longer leaked when a connection is cancelled; storage-migration problems are reported.\n- **Errors from the vault are shown** instead of the UI reporting success; destructive actions (deleting keys, identities, groups, secrets, snippets, tunnel profiles, known hosts, turning off the App Lock, `compose down`) now ask first.\n- **Startup problems are shown in a dialog** on Windows instead of failing silently, and starting Glyph a second time brings the running window forward.\n- **Slow work** (key generation, export and import encryption, passcode hashing, local folder listing) no longer freezes the window.\n- **Activity log** is written in the background and rotated at 2 MiB (`activity.log.1`).\n\n### Changes in behaviour\n- **Agent connections to servers you have never opened in Glyph now fail** with `host_key_unknown` until you connect once in the app or allow first-use trust in **Settings \u2192 AI Agents (MCP)**.\n- **Agents on a new installation are read-only** until you choose `Full`. Running commands, writing files, tunnels and container actions are refused with `read_only` at that level.\n- **`glyph_sftp_delete` no longer deletes a non-empty directory** unless `recursive: true` is passed, and refuses `/`, `.`, paths that climb with `..` and recursive deletion of top-level directories.\n- **`glyph_execute_command`** has a time limit (default 120 s, up to 1800 s with `timeoutSeconds`) and a 1 MiB output limit, and returns `stdout`, `stderr`, `exitCode` and `timedOut` alongside `output`. Cancelling the call in your MCP client stops the remote command.\n- **Agent-opened server windows are now shown** on screen (not forced to the front) instead of running hidden.\n- **Tools that cache the API token** must re-read `~/.glyph/mcp_token` after each Glyph start. A new `glyph-mcp` needs a desktop app of the same version.\n- **Updates without a matching `SHA256SUMS.txt` entry are refused** instead of installed unchecked.\n- **WebDAV sync over `http://`** to anything other than `localhost` stops with an error until you allow it in Settings.\n- **Sync snapshots are written in a new format** that Glyph 3.0.3 cannot read (it reports a wrong password); this version still reads old snapshots. A new sync location needs a passphrase of at least 8 characters.\n- **Key file (computers without a keychain):** an existing `.vault_key.bin` is converted to a new format the first time it is used, and the original is kept as `.vault_key.bin.v1.bak`. Glyph 3.0.3 cannot read the converted file.\n- **Remote (`-R`) tunnels saved by earlier versions** now listen on the server's `127.0.0.1` instead of `0.0.0.0`. To expose one publicly again, enter `0.0.0.0` in **Server listens on** and save the rule.\n- **Terminal shortcuts:** **Ctrl+C** copies only while text is selected and otherwise interrupts; a plain right-click copies and no longer pastes (use **Shift+Right-click**, **Shift+Insert** or **Ctrl+Shift+V**); in full-screen programs plain **Ctrl+V** and **Ctrl+F** go to the program. A multi-line paste into a program without bracketed paste, or any multi-line paste while Broadcast is on, asks first. Broadcast is now a list with an on-screen banner.\n- **The UDP option on the Tunnels page is gone**; it never did anything, and tunnels are TCP.\n- **New App Lock passcodes need at least 8 characters** (existing shorter passcodes still work). The setting is now called **App Lock** throughout the app and `glyph-cli`.\n- **New settings in Settings \u2192 Interface & Mode:** turn off the startup update check and the download of operating-system icons (stored in `desktop_prefs.json`).\n- **New environment variables:** `GLYPH_VAULT_PASSPHRASE` (protects the fallback key file), `GLYPH_VAULT_ALLOW_NEW_KEY=1` (start over with a new key when the old one is lost), `GLYPH_SYNC_ALLOW_INSECURE_HTTP=1`.\n- **Host form:** Username and Port may be left empty to take them from the identity or group. Hosts imported from an OpenSSH config without a `User` get your local login name instead of `root`.\n- **SFTP:** at most three transfers run at once per window; the rest wait in the queue. Transfers in progress appear on the server as hidden `.<name>.glyph-part-<id>` files.\n- **Windows installer:** no longer force-closes every `Glyph.exe`, `glyph-cli.exe` and `glyph-mcp.exe` on the computer, and no longer deletes every `*.dll`, `*.pak`, `*.dat` and `*.bin` file (or the whole `resources` folder) in the folder you choose. The files of Glyph v2 are removed by name, and only when that folder holds a Glyph v2 install. A silent install does not close a running Glyph; an interactive one tells you what will be disconnected and lets you cancel.\n- **TUI:** stopping or restarting a container asks you to press `y`.\n- **`glyph-cli connect`** exits with an error when the connection drops.\n- **CI check names changed** (\"Security Guard\" is now \"Known-indicator tripwire\"; new rustfmt, cargo-deny, script and installer jobs).\n\n### Not changed yet\n- The App Lock does not encrypt the vault; the vault key is not derived from the passcode.\n- Host names, user names, environment variables and port-knocking sequences in the vault file are not encrypted.\n- `.glyph` exports still contain server entries only and are not a full backup.\n- Releases are not code-signed and the checksum file is not signed.\n- Terminal output from quick terminals (local shell, serial, Telnet) and VNC still has no backpressure.\n- After **Continue with a new key** (vault key lost), passwords and keys saved under the old key stay unreadable in the vault; Sync and `.glyph` export stop with an error until those entries are re-entered or deleted.\n\n\n**Full Changelog**: https://github.com/TheLunatic1/Glyph/compare/v3.0.3...v3.0.4",
+  "body": "",
   "assets": [
    {
     "name": "Glyph-Setup-3.0.4.exe",
@@ -336,82 +430,6 @@
     "size": 670,
     "digest": "sha256:16a3f6e53da3ec6c9289815c2250be4af08b339d7f99ab6a2c90331c24b292a5",
     "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/SHA256SUMS.txt"
-   }
-  ]
- },
- {
-  "tag_name": "v3.0.0",
-  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.0",
-  "published_at": "2026-11-25T05:34:08Z",
-  "draft": false,
-  "prerelease": false,
-  "body": "",
-  "assets": [
-   {
-    "name": "Glyph-Setup-3.0.0.exe",
-    "size": 13196673,
-    "digest": "sha256:e880daa4ebc141aa6a49939c8b42e7020f4a1ef8d737ec7def708e2f187f2587",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-Setup-3.0.0.exe"
-   },
-   {
-    "name": "Glyph-v3.0.0-linux-x64.AppImage",
-    "size": 24910328,
-    "digest": "sha256:341e8a1e7c7227e685f5965e2779501a06273bd0f8d3551e8a8cd16f01df9aaf",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-linux-x64.AppImage"
-   },
-   {
-    "name": "Glyph-v3.0.0-linux-x64.tar.gz",
-    "size": 25930123,
-    "digest": "sha256:e2981eb89cdb7d41a437755f8d64f6d3e9055715e384adab3f8348caec1ca50c",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-linux-x64.tar.gz"
-   },
-   {
-    "name": "Glyph-v3.0.0-macos-universal.dmg",
-    "size": 39450826,
-    "digest": "sha256:f0e73a90af9983c1137613fdd58442a4539d62e17f5e2e01347dbcf52483917b",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-macos-universal.dmg"
-   },
-   {
-    "name": "Glyph-v3.0.0-macos-universal.zip",
-    "size": 35426991,
-    "digest": "sha256:c37abedda9a01d4b6a7ffbacb1363c7d8599a38fc81c89791e688a8be038ea61",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-macos-universal.zip"
-   },
-   {
-    "name": "Glyph-v3.0.0-windows-x64.exe",
-    "size": 42561536,
-    "digest": "sha256:c040d03067d4c030f696aef33e0cb947f925784c88d347ab2dca07dcbbc7938d",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-windows-x64.exe"
-   },
-   {
-    "name": "Glyph-v3.0.0-windows-x64.zip",
-    "size": 18407794,
-    "digest": "sha256:9ab9e8ad970aab823b3e492c2b7d5c33cc51425cd6b701baa5cc1e1848d7d1bb",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-windows-x64.zip"
-   },
-   {
-    "name": "latest-linux.yml",
-    "size": 3908,
-    "digest": "sha256:626d46936b6a9f3c03e1db1acd2e9fe51da2936f3f0873b2ca299971c8ef3cd8",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/latest-linux.yml"
-   },
-   {
-    "name": "latest-mac.yml",
-    "size": 4072,
-    "digest": "sha256:947c40805a4e657de2f4dd1a70ec885b6c97b6559eb9a8f989b47391815ae9dc",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/latest-mac.yml"
-   },
-   {
-    "name": "latest.yml",
-    "size": 3888,
-    "digest": "sha256:6507e1b523971af81d9b820486e5591d6e9dddf9bf934eb788c3ccf13e2cecda",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/latest.yml"
-   },
-   {
-    "name": "SHA256SUMS.txt",
-    "size": 670,
-    "digest": "sha256:76aa046e552c93c31110e525439368b49959ea293fe307e08d311d01f923116a",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/SHA256SUMS.txt"
    }
   ]
  }
