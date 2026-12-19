@@ -4,17 +4,18 @@ services:
     name: glyph-website
     runtime: static
     rootDir: website
-    # There is nothing to build. Render requires a command.
-    buildCommand: "true"
+    # Refreshes the stored release list. If that fails, the site deploys with the old one.
+    buildCommand: "python3 update-release.py || true"
     staticPublishPath: ./public
     buildFilter:
       paths:
         - website/public/**
+        - website/update-release.py
         - render.yaml
     headers:
       - path: /*
         name: Content-Security-Policy
-        value: "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        value: "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
       - path: /*
         name: X-Content-Type-Options
         value: nosniff

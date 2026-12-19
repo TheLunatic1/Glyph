@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Glyph: desktop SSH client</title>
-<meta name="description" content="Glyph is an open-source desktop SSH client for Windows, macOS and Linux with a terminal, live server stats, file manager, containers, tunnels and remote desktop in one window.">
+<meta name="description" content="Glyph is an open-source desktop SSH client written in Rust for Windows, macOS and Linux, with a terminal, live server stats, files, containers, tunnels and remote desktop in one window.">
 <meta name="theme-color" content="#0f111a">
 <meta name="color-scheme" content="dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Glyph: desktop SSH client">
-<meta property="og:description" content="Terminal, live server stats, files, containers, tunnels and remote desktop in one window. Open source, for Windows, macOS and Linux.">
+<meta property="og:description" content="Glyph is an open-source desktop SSH client written in Rust for Windows, macOS and Linux, with a terminal, live server stats, files, containers, tunnels and remote desktop in one window.">
 <meta property="og:image" content="https://raw.githubusercontent.com/TheLunatic1/Glyph/main/website/public/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -17,22 +17,50 @@
 <link rel="preload" href="fonts/IBMPlexSans-Medium-Latin1.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/IBMPlexMono-Bold-Latin1.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
-<script src="main.js" defer></script>
+<script src="site.js" defer></script>
+<script src="home.js" defer></script>
 </head>
-<body>
+<body data-page="home">
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="nav">
-  <a class="brand" href="#top"><img src="favicon.svg" alt="" width="32" height="32">Glyph</a>
-  <nav aria-label="Page sections">
+  <a class="brand" href="#top" aria-label="Glyph, home" data-scramble><img src="favicon.svg" alt="" width="36" height="36"><span>glyph</span><i aria-hidden="true"></i></a>
+  <nav aria-label="Main">
+    <div id="nav-links" class="nav-links">
+      <span id="nav-marker" aria-hidden="true"></span>
+      <a href="#tour" data-scramble><span>Screens</span></a>
+      <a href="#features" data-scramble><span>Features</span></a>
+      <a href="#try" data-scramble><span>Try it</span></a>
+      <a href="#agents" data-scramble><span>AI agents</span></a>
+      <a href="#security" data-scramble><span>Security</span></a>
+      <a href="#rust" data-scramble><span>Rust</span></a>
+      <a href="#source" data-scramble><span>Source</span></a>
+    </div>
+  </nav>
+  <button type="button" class="nav-search" data-search aria-haspopup="dialog"><span>Search</span><kbd><span data-mod>Ctrl</span> K</kbd></button>
+  <a class="nav-get" href="download.html"><b>Download</b><span><span data-version>3.0.4</span><span data-os></span></span></a>
+  <button type="button" id="menu-button" class="menu-button" aria-expanded="false" aria-controls="menu">Menu</button>
+  <div id="progress" aria-hidden="true"></div>
+</header>
+<div id="menu" class="menu" hidden>
+  <nav aria-label="Menu">
     <a href="#tour">Screens</a>
     <a href="#features">Features</a>
+    <a href="#try">Try it</a>
     <a href="#agents">AI agents</a>
     <a href="#security">Security</a>
+    <a href="#rust">Rust</a>
     <a href="#source">Source</a>
+    <a href="download.html">Download</a>
   </nav>
-  <a class="btn small" href="#download">Download</a>
-</header>
+  <button type="button" data-search>Search this site</button>
+</div>
+
+<dialog id="search" class="search" aria-label="Search this site">
+  <input id="search-input" type="text" placeholder="Where to?" aria-label="Search this site" role="combobox" aria-expanded="true" aria-controls="search-list" autocomplete="off" spellcheck="false">
+  <ul id="search-list" role="listbox" aria-label="Results"></ul>
+  <p><kbd>Enter</kbd> opens, <kbd>Esc</kbd> closes</p>
+</dialog>
 
 <main id="main">
 
@@ -41,18 +69,17 @@
   <div class="hero-text">
     <h1>A desktop SSH client with files, stats, containers and tunnels built in</h1>
     <div>
-      <p>Connect to a server and everything you do there is in one window. Free and open source, for Windows, macOS and Linux.</p>
+      <p>Connect to a server and everything you do there is in one window. Free, open source and written in Rust, for Windows, macOS and Linux.</p>
       <p class="actions">
-        <a class="btn" id="main-download" href="https://github.com/TheLunatic1/Glyph/releases/latest">Download Glyph</a>
-        <a class="btn ghost" href="https://github.com/TheLunatic1/Glyph">View on GitHub</a>
+        <a class="btn" href="download.html">Download Glyph<span data-os></span></a>
+        <a class="btn ghost" href="#try">Try it here</a>
       </p>
-      <p class="latest"><a href="#download"><span class="dot" aria-hidden="true"></span><span id="latest-line">See the latest release</span></a></p>
     </div>
   </div>
 </section>
 
 <section class="tour" id="tour" aria-labelledby="tour-h">
-  <h2 id="tour-h" class="sr">Screens</h2>
+  <h2 id="tour-h">This is the app</h2>
   <div class="tabs" role="tablist" aria-label="Screens of the app">
     <button role="tab" id="t-hosts" aria-controls="p-hosts">Servers</button>
     <button role="tab" id="t-dashboard" aria-controls="p-dashboard">Dashboard</button>
@@ -66,43 +93,43 @@
     <button role="tab" id="t-palette" aria-controls="p-palette">Quick search</button>
   </div>
   <figure role="tabpanel" id="p-hosts" aria-labelledby="t-hosts">
-    <a href="img/hosts-1920.webp"><img src="img/hosts-1920.webp" srcset="img/hosts-960.webp 960w, img/hosts-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Glyph's main window with six saved servers, groups, tags and a Connect button on each" fetchpriority="high"></a>
+    <a href="img/hosts-1920.webp"><img src="img/hosts-1920.webp" srcset="img/hosts-960.webp 960w, img/hosts-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Glyph's main window with six saved servers, groups, tags and a Connect button on each" fetchpriority="high"></a>
     <figcaption>Every saved server with its group, tags and sign-in method. Search, filter, connect.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-dashboard" aria-labelledby="t-dashboard">
-    <a href="img/dashboard-1920.webp"><img loading="lazy" src="img/dashboard-1920.webp" srcset="img/dashboard-960.webp 960w, img/dashboard-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Server dashboard with gauges for CPU, memory and disk, network speed, uptime and active users"></a>
+    <a href="img/dashboard-1920.webp"><img loading="lazy" src="img/dashboard-1920.webp" srcset="img/dashboard-960.webp 960w, img/dashboard-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Server dashboard with gauges for CPU, memory and disk, network speed, uptime and active users"></a>
     <figcaption>Live CPU, memory, disk, GPU and network for Linux servers. Click a card for per-core, per-disk and temperature details.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-terminal" aria-labelledby="t-terminal">
-    <a href="img/terminal-1920.webp"><img loading="lazy" src="img/terminal-1920.webp" srcset="img/terminal-960.webp 960w, img/terminal-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Terminal showing container status and an application log with errors, warnings and addresses in colour"></a>
+    <a href="img/terminal-1920.webp"><img loading="lazy" src="img/terminal-1920.webp" srcset="img/terminal-960.webp 960w, img/terminal-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Terminal showing container status and an application log with errors, warnings and addresses in colour"></a>
     <figcaption>Tabs, split panes and search. Errors, warnings and addresses are coloured as they scroll past, with rules you can edit.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-sftp" aria-labelledby="t-sftp">
-    <a href="img/sftp-1920.webp"><img loading="lazy" src="img/sftp-1920.webp" srcset="img/sftp-960.webp 960w, img/sftp-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="File manager with the server's files on the left and the local computer's files on the right"></a>
+    <a href="img/sftp-1920.webp"><img loading="lazy" src="img/sftp-1920.webp" srcset="img/sftp-960.webp 960w, img/sftp-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="File manager with the server's files on the left and the local computer's files on the right"></a>
     <figcaption>The server on one side, your computer or a second server on the other. Edit remote files in place.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-containers" aria-labelledby="t-containers">
-    <a href="img/containers-1920.webp"><img loading="lazy" src="img/containers-1920.webp" srcset="img/containers-960.webp 960w, img/containers-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Container list with name, image, state and buttons to stop, start and restart"></a>
+    <a href="img/containers-1920.webp"><img loading="lazy" src="img/containers-1920.webp" srcset="img/containers-960.webp 960w, img/containers-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Container list with name, image, state and buttons to stop, start and restart"></a>
     <figcaption>Start, stop and restart Docker or Podman containers, read their logs and bring Compose projects up or down.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-tunnels" aria-labelledby="t-tunnels">
-    <a href="img/tunnels-1920.webp"><img loading="lazy" src="img/tunnels-1920.webp" srcset="img/tunnels-960.webp 960w, img/tunnels-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Port forwarding page with three active tunnels and a saved Postgres profile"></a>
+    <a href="img/tunnels-1920.webp"><img loading="lazy" src="img/tunnels-1920.webp" srcset="img/tunnels-960.webp 960w, img/tunnels-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Port forwarding page with three active tunnels and a saved Postgres profile"></a>
     <figcaption>Local, remote and SOCKS5 tunnels. Save one to a server and it can start each time you connect.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-commands" aria-labelledby="t-commands">
-    <a href="img/commands-1920.webp"><img loading="lazy" src="img/commands-1920.webp" srcset="img/commands-960.webp 960w, img/commands-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Saved commands page with four snippets, each with Run and Group buttons"></a>
+    <a href="img/commands-1920.webp"><img loading="lazy" src="img/commands-1920.webp" srcset="img/commands-960.webp 960w, img/commands-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Saved commands page with four snippets, each with Run and Group buttons"></a>
     <figcaption>Save the commands you repeat, with blanks to fill in. Run one here or on a whole group of servers.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-secrets" aria-labelledby="t-secrets">
-    <a href="img/secrets-1920.webp"><img loading="lazy" src="img/secrets-1920.webp" srcset="img/secrets-960.webp 960w, img/secrets-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Secrets page listing three encrypted values by name with Copy buttons"></a>
+    <a href="img/secrets-1920.webp"><img loading="lazy" src="img/secrets-1920.webp" srcset="img/secrets-960.webp 960w, img/secrets-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Secrets page listing three encrypted values by name with Copy buttons"></a>
     <figcaption>Tokens and passwords kept per server, encrypted. A copied secret is cleared from the clipboard after 30 seconds.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-vnc" aria-labelledby="t-vnc">
-    <a href="img/vnc-1920.webp"><img loading="lazy" src="img/vnc-1920.webp" srcset="img/vnc-960.webp 960w, img/vnc-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Remote desktop page before connecting, with fields for host, port and VNC password"></a>
+    <a href="img/vnc-1920.webp"><img loading="lazy" src="img/vnc-1920.webp" srcset="img/vnc-960.webp 960w, img/vnc-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Remote desktop page before connecting, with fields for host, port and VNC password"></a>
     <figcaption>See a server's desktop through the SSH connection, without opening a VNC port to the internet.</figcaption>
   </figure>
   <figure role="tabpanel" id="p-palette" aria-labelledby="t-palette">
-    <a href="img/palette-1920.webp"><img loading="lazy" src="img/palette-1920.webp" srcset="img/palette-960.webp 960w, img/palette-1920.webp 1920w" sizes="(max-width:1300px) 94vw, 1200px" width="1920" height="1230" alt="Quick search open over the server list, with two matches for the word web"></a>
+    <a href="img/palette-1920.webp"><img loading="lazy" src="img/palette-1920.webp" srcset="img/palette-960.webp 960w, img/palette-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Quick search open over the server list, with two matches for the word web"></a>
     <figcaption>Press Ctrl+K (Cmd+K on a Mac) and type a few letters to jump to any server, group or tool.</figcaption>
   </figure>
   <p class="note">Real screens from Glyph 3.0.4, filled with made-up servers. Select a picture to see it full size.</p>
@@ -197,6 +224,32 @@
   </div>
 </section>
 
+<section class="try" id="try" aria-labelledby="try-h">
+  <div class="try-head">
+    <h2 id="try-h">Try it without installing</h2>
+    <p>This is a copy of Glyph's command line with made-up servers. Select an example or type your own. It runs in this page and connects to nothing.</p>
+  </div>
+  <div class="shell">
+    <div class="shell-tries">
+      <button type="button" data-run="glyph-cli stats web-01">Check a server</button>
+      <button type="button" data-run="glyph-cli docker web-01 ps">List containers</button>
+      <button type="button" data-run="glyph-cli docker web-01 stop shop-api">Stop a container</button>
+      <button type="button" data-run="glyph-cli exec web-01 -- uptime -p">Run a command</button>
+      <button type="button" data-run="glyph-cli sftp web-01 ls /srv/shop">List files</button>
+      <button type="button" data-run="glyph-cli tunnel web-01 -L 8080:127.0.0.1:80">Open a tunnel</button>
+      <button type="button" data-run="help">See all commands</button>
+    </div>
+    <div class="shell-view" id="sh-view">
+      <div id="sh-out" role="log" aria-label="Output" tabindex="0"><noscript>Turn on JavaScript to use the demo.</noscript></div>
+      <form id="sh-form">
+        <label for="sh-in">$<span class="sr"> Command</span></label>
+        <input id="sh-in" type="text" placeholder="glyph-cli ls" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </form>
+    </div>
+  </div>
+  <p class="try-foot">The real one does this with your own servers and vault, doesn't need the desktop app, and opens a full-screen keyboard interface when you run <code>glyph-cli</code> alone.</p>
+</section>
+
 <section class="agents" id="agents" aria-labelledby="agents-h">
   <div class="agents-head">
     <h2 id="agents-h">Let an AI agent help, and decide how far it goes</h2>
@@ -259,78 +312,49 @@
   </ul>
 </section>
 
-<section class="cli" id="cli" aria-labelledby="cli-h">
-  <div>
-    <h2 id="cli-h">Prefer to stay in the terminal?</h2>
-    <p>The same servers and vault work from <code>glyph-cli</code>. Run it alone for a keyboard-driven interface, or give it a command for scripts. It doesn't need the desktop app.</p>
-  </div>
-  <pre tabindex="0" aria-label="Example glyph-cli commands"><code><span>glyph-cli</span>                                  <em># keyboard interface</em>
-<span>glyph-cli ls</span>                               <em># saved servers</em>
-<span>glyph-cli connect web-01</span>                   <em># open a session</em>
-<span>glyph-cli exec web-01 -- uptime -p</span>         <em># run one command</em>
-<span>glyph-cli stats web-01 --watch</span>             <em># live stats</em>
-<span>glyph-cli docker web-01 ps</span>                 <em># containers</em>
-<span>glyph-cli sftp web-01 put app.tgz /tmp</span>     <em># copy a file</em>
-<span>glyph-cli tunnel web-01 -L 8080:127.0.0.1:80</span></code></pre>
+<section class="rust" id="rust" aria-labelledby="rust-h">
+  <h2 id="rust-h">Written in Rust</h2>
+  <p class="rust-lead">The windows, the terminal, the SSH connection and the agent server are native programs. There is no web browser packed inside.</p>
+  <h3 class="rust-sub">78,000 lines, tests included, in seven parts</h3>
+  <ul class="parts">
+    <li class="p1"><b>glyph-desktop</b><span>33,400 lines</span><p>The app and its windows</p></li>
+    <li class="p2"><b>glyph-core</b><span>24,400 lines</span><p>Vault, SSH, files, tunnels, sync</p></li>
+    <li class="p3"><b>glyph-api</b><span>5,600 lines</span><p>Local link between app and agents</p></li>
+    <li class="p4"><b>glyph-cli</b><span>5,400 lines</span><p>Command line</p></li>
+    <li class="p5"><b>glyph-mcp</b><span>3,800 lines</span><p>Agent server</p></li>
+    <li class="p6"><b>glyph-terminal</b><span>2,900 lines</span><p>The terminal</p></li>
+    <li class="p7"><b>glyph-vnc</b><span>2,700 lines</span><p>Remote desktop</p></li>
+  </ul>
+  <ul class="rust-facts">
+    <li><h3>393 automated tests</h3><p>They run on Windows, macOS and Linux before a release is built.</p></li>
+    <li><h3>No OpenSSL</h3><p>Encrypted connections use russh, rustls and ring. The build stops if OpenSSL gets in.</p></li>
+    <li><h3>Not only Rust</h3><p>Optional ZeroTier support uses a C++ library, and ring contains C and assembly.</p></li>
+  </ul>
 </section>
 
-<section class="download" id="download" aria-labelledby="download-h">
-  <div class="dl-head">
-    <h2 id="download-h">Download Glyph</h2>
-    <p id="release-line">The newest version is always on <a href="https://github.com/TheLunatic1/Glyph/releases/latest">GitHub Releases</a>.</p>
-  </div>
-  <div class="platforms">
-    <article id="os-windows">
-      <h3>Windows</h3><p>64-bit (x64)</p>
-      <a class="btn dark" data-file="win-setup" href="https://github.com/TheLunatic1/Glyph/releases/latest">Installer</a>
-      <ul>
-        <li><a data-file="win-exe" href="https://github.com/TheLunatic1/Glyph/releases/latest">App without installer</a></li>
-        <li><a data-file="win-zip" href="https://github.com/TheLunatic1/Glyph/releases/latest">Zip with all three programs</a></li>
-        <li><a data-file="win-cli" href="https://github.com/TheLunatic1/Glyph/releases/latest">Command line only</a></li>
-      </ul>
-      <p class="hint">Windows may warn about an unknown publisher, because the installer isn't code-signed.</p>
-    </article>
-    <article id="os-mac">
-      <h3>macOS</h3><p>Apple silicon and Intel</p>
-      <a class="btn dark" data-file="mac-dmg" href="https://github.com/TheLunatic1/Glyph/releases/latest">Disk image</a>
-      <ul>
-        <li><a data-file="mac-zip" href="https://github.com/TheLunatic1/Glyph/releases/latest">Zip with all three programs</a></li>
-        <li><a data-file="mac-cli" href="https://github.com/TheLunatic1/Glyph/releases/latest">Command line only</a></li>
-      </ul>
-      <p class="hint">The first time, macOS says it can't verify Glyph. Move it to Applications, then choose <b>Open Anyway</b> in System Settings, Privacy &amp; Security.</p>
-    </article>
-    <article id="os-linux">
-      <h3>Linux</h3><p>64-bit (x64)</p>
-      <a class="btn dark" data-file="lin-appimage" href="https://github.com/TheLunatic1/Glyph/releases/latest">AppImage</a>
-      <ul>
-        <li><a data-file="lin-tar" href="https://github.com/TheLunatic1/Glyph/releases/latest">Archive with all three programs</a></li>
-        <li><a data-file="lin-cli" href="https://github.com/TheLunatic1/Glyph/releases/latest">Command line only</a></li>
-      </ul>
-      <p class="hint">Mark the AppImage as executable before you open it.</p>
-    </article>
-  </div>
-  <div class="script">
-    <h3>Install from a terminal on macOS or Linux</h3>
-    <p>This installs the desktop app, command line and agent server. Leave off <code class="keep">-s -- --desktop</code> for the command line only. The script checks every download against the release's checksums. You can <a href="https://github.com/TheLunatic1/Glyph/blob/main/scripts/install.sh">read it first</a>.</p>
-    <div class="copy"><pre tabindex="0"><code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash -s -- --desktop</code></pre><button type="button" id="copy-install">Copy</button></div>
-  </div>
-  <div class="history" id="history" hidden>
-    <h3>Recent versions</h3>
-    <ol id="history-list"></ol>
-    <p><a href="https://github.com/TheLunatic1/Glyph/releases">All releases and notes</a></p>
-  </div>
+<section class="keys" id="keys" aria-labelledby="keys-h">
+  <h2 id="keys-h">Keep your hands on the keyboard</h2>
+  <dl>
+    <div><dt><kbd>Ctrl</kbd><kbd>K</kbd></dt><dd>Jump to any server, group or tool. It works on this page too.</dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>C</kbd></dt><dd>Copies when text is selected. Otherwise stops the running program.</dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd></dt><dd>Always copies.</dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>V</kbd></dt><dd>Always pastes.</dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd></dt><dd>Searches the terminal.</dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>S</kbd></dt><dd>Saves the remote file you're editing.</dd></div>
+  </dl>
+  <p>On a Mac, use Cmd for search, copy and paste.</p>
 </section>
 
 <section class="source" id="source" aria-labelledby="source-h">
   <div class="source-head">
     <h2 id="source-h">Read the code, or change it</h2>
-    <p>The whole app is in one public repository under the Apache 2.0 licence. The application code is Rust, with a few bundled parts in C, C++ and assembly.</p>
+    <p>The whole app is in one public repository under the Apache 2.0 licence. Bug reports, ideas and changes are welcome.</p>
   </div>
-  <dl class="stats" id="stats" hidden>
-    <div><dt>Stars</dt><dd id="s-stars"></dd></div>
-    <div><dt>Forks</dt><dd id="s-forks"></dd></div>
-    <div><dt>Last update</dt><dd id="s-pushed"></dd></div>
-    <div><dt>Newest version</dt><dd id="s-version"></dd></div>
+  <dl class="stats" data-needs-repo hidden>
+    <div><dt>Stars</dt><dd data-stars></dd></div>
+    <div><dt>Forks</dt><dd data-forks></dd></div>
+    <div><dt>Newest version</dt><dd data-version>3.0.4</dd></div>
+    <div><dt>Code last changed</dt><dd data-pushed></dd></div>
   </dl>
   <ul class="links">
     <li><a href="https://github.com/TheLunatic1/Glyph"><b>Repository</b><span>Browse the code</span></a></li>
@@ -340,61 +364,90 @@
     <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/CONTRIBUTING.md"><b>Contribute</b><span>How to send a change</span></a></li>
     <li><a href="https://github.com/TheLunatic1/glyph-app"><b>Glyph Mobile</b><span>The separate Android app</span></a></li>
   </ul>
-  <div class="two build">
+  <div class="build">
     <div>
       <h3>Build it yourself</h3>
       <p>You need a current Rust toolchain and a C compiler. Linux also needs the packages listed in the <a href="https://github.com/TheLunatic1/Glyph#building-from-source">guide</a>.</p>
-      <pre tabindex="0"><code>git clone https://github.com/TheLunatic1/Glyph
+    </div>
+    <pre tabindex="0"><code>git clone https://github.com/TheLunatic1/Glyph
 cd Glyph
 cargo build --workspace --release</code></pre>
-    </div>
-    <div>
-      <h3>What's in the repository</h3>
-      <ul class="crates">
-        <li><code>glyph-desktop</code> the app you see here</li>
-        <li><code>glyph-cli</code> command line and keyboard interface</li>
-        <li><code>glyph-mcp</code> the server AI agents talk to</li>
-        <li><code>glyph-core</code> vault, SSH, files, tunnels, sync</li>
-        <li><code>glyph-terminal</code> the terminal</li>
-        <li><code>glyph-vnc</code> remote desktop</li>
-        <li><code>glyph-api</code> the local link between app and agents</li>
-      </ul>
-    </div>
   </div>
 </section>
 
-<section class="faq" aria-labelledby="faq-h">
+<section class="faq" id="faq" aria-labelledby="faq-h">
   <h2 id="faq-h">Questions people ask</h2>
   <div class="rows">
     <details><summary><h3>Is it free?</h3></summary><p>Yes. Glyph is open source under the Apache 2.0 licence, with no account and no paid tier.</p></details>
     <details><summary><h3>Do I need to install anything on my servers?</h3></summary><p>No. Glyph uses the SSH access you already have. Containers need Docker or Podman on the server, and remote desktop needs a VNC server running there.</p></details>
     <details><summary><h3>Can I bring servers from another app?</h3></summary><p>Yes, from an OpenSSH config file, a PuTTY registry export or a CSV file, and from DigitalOcean, Hetzner Cloud and Tailscale accounts.</p></details>
     <details><summary><h3>Can I use it on several computers?</h3></summary><p>Yes. Sync keeps an encrypted copy in a shared folder or on WebDAV, and merges changes when you run it. Use the same Glyph version everywhere.</p></details>
+    <details><summary><h3>Will it run on my Linux?</h3></summary><p>The desktop app in this release needs a recent system, such as Arch, Fedora 44 or Ubuntu 26.04. The command line also runs on older ones. Choose yours on the <a href="download.html#linux">download page</a> and it picks the right file.</p></details>
     <details><summary><h3>Is there a phone app?</h3></summary><p>Glyph Mobile is a separate project for Android. It reads the same <code>.glyph</code> server files.</p></details>
     <details><summary><h3>How do updates work?</h3></summary><p>The app checks GitHub shortly after it starts, shows what changed and offers to install. You can turn the check off in Settings.</p></details>
   </div>
 </section>
 
-<section class="closing">
+<section class="closing" id="download" aria-labelledby="closing-h">
   <div class="wall" aria-hidden="true">
     <div><img loading="lazy" src="img/terminal-960.webp" alt=""><img loading="lazy" src="img/hosts-960.webp" alt=""><img loading="lazy" src="img/tunnels-960.webp" alt=""></div>
     <div><img loading="lazy" src="img/dashboard-960.webp" alt=""><img loading="lazy" src="img/sftp-960.webp" alt=""><img loading="lazy" src="img/commands-960.webp" alt=""></div>
     <div><img loading="lazy" src="img/containers-960.webp" alt=""><img loading="lazy" src="img/agent-960.webp" alt=""><img loading="lazy" src="img/secrets-960.webp" alt=""></div>
   </div>
   <div class="closing-text">
-    <h2>Add your first server</h2>
+    <h2 id="closing-h">Add your first server</h2>
     <p>Install Glyph, enter an address and a login, and press Connect.</p>
-    <a class="btn dark" href="#download">Download Glyph</a>
+    <a class="btn dark" href="download.html">Download Glyph<span data-os></span></a>
+    <ul><li><a href="download.html#windows">Windows</a></li><li><a href="download.html#mac">macOS</a></li><li><a href="download.html#linux">Linux</a></li></ul>
   </div>
 </section>
 </main>
 
 <footer>
-  <a class="brand" href="#top"><img src="favicon.svg" alt="" width="32" height="32">Glyph</a>
-  <p>Made by <a href="https://github.com/TheLunatic1">TheLunatic1 (Salman Toha)</a></p>
-  <p><a href="https://github.com/TheLunatic1/Glyph/blob/main/LICENSE">Apache 2.0 licence</a></p>
-  <p><a href="https://github.com/TheLunatic1/Glyph/blob/main/THIRD-PARTY-NOTICES.md">Third-party notices</a></p>
-  <p>This page sets no cookies. Your browser asks GitHub for the newest version.</p>
+  <div class="foot-bar">
+    <p><span class="dot" aria-hidden="true"></span>Newest version <b data-version>3.0.4</b></p>
+    <p>Released <b data-released>6 December 2026</b></p>
+    <p data-needs-repo hidden>Code last changed <b data-pushed></b></p>
+    <a href="#main">Back to top</a>
+  </div>
+  <div class="foot-cols">
+    <div><h2>Get Glyph</h2><ul>
+      <li><a href="download.html#windows">Windows</a></li>
+      <li><a href="download.html#mac">macOS</a></li>
+      <li><a href="download.html#linux">Linux</a></li>
+      <li><a href="download.html#files">All files and checksums</a></li>
+      <li><a href="https://github.com/TheLunatic1/glyph-app">Glyph Mobile for Android</a></li>
+    </ul></div>
+    <div><h2>Explore</h2><ul>
+      <li><a href="#tour">Screens</a></li>
+      <li><a href="#features">Features</a></li>
+      <li><a href="#try">Try the command line</a></li>
+      <li><a href="#keys">Keyboard shortcuts</a></li>
+      <li><a href="#faq">Questions</a></li>
+    </ul></div>
+    <div><h2>Learn</h2><ul>
+      <li><a href="https://github.com/TheLunatic1/Glyph#readme">Full guide</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/docs/MCP.md">AI agent guide</a></li>
+      <li><a href="download.html#notes">What's new</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/SECURITY.md">Security policy</a></li>
+    </ul></div>
+    <div><h2>Project</h2><ul>
+      <li><a href="https://github.com/TheLunatic1/Glyph">Source code</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/issues">Report a bug</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/CONTRIBUTING.md">Contribute</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/LICENSE">Apache 2.0 licence</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/THIRD-PARTY-NOTICES.md">Third-party notices</a></li>
+    </ul></div>
+  </div>
+  <div class="foot-play">
+    <label for="foot-input">Type a word and see it drawn</label>
+    <input id="foot-input" type="text" maxlength="10" placeholder="GLYPH" autocomplete="off" spellcheck="false">
+  </div>
+  <canvas id="foot-word" aria-hidden="true"></canvas>
+  <div class="foot-end">
+    <p>Made by <a href="https://github.com/TheLunatic1">TheLunatic1 (Salman Toha)</a>, written in Rust</p>
+    <p>No cookies or tracking. Your browser asks GitHub for the newest version.</p>
+  </div>
 </footer>
 </body>
 </html>

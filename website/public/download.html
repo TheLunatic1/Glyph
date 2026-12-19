@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Glyph for Windows, macOS and Linux</title>
+<meta name="description" content="Download the newest version of Glyph, the open-source desktop SSH client. This page picks the right file for your computer.">
+<meta name="theme-color" content="#0f111a">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Download Glyph for Windows, macOS and Linux">
+<meta property="og:description" content="Download the newest version of Glyph, the open-source desktop SSH client. This page picks the right file for your computer.">
+<meta property="og:image" content="https://raw.githubusercontent.com/TheLunatic1/Glyph/main/website/public/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/IBMPlexSans-Medium-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/IBMPlexMono-Bold-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
+<script src="download.js" defer></script>
+</head>
+<body data-page="download">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <a class="brand" href="./" aria-label="Glyph, home" data-scramble><img src="favicon.svg" alt="" width="36" height="36"><span>glyph</span><i aria-hidden="true"></i></a>
+  <nav aria-label="Main">
+    <div id="nav-links" class="nav-links">
+      <span id="nav-marker" aria-hidden="true"></span>
+      <a href="./#tour" data-scramble><span>Screens</span></a>
+      <a href="./#features" data-scramble><span>Features</span></a>
+      <a href="./#try" data-scramble><span>Try it</span></a>
+      <a href="./#agents" data-scramble><span>AI agents</span></a>
+      <a href="./#security" data-scramble><span>Security</span></a>
+      <a href="./#rust" data-scramble><span>Rust</span></a>
+      <a href="./#source" data-scramble><span>Source</span></a>
+    </div>
+  </nav>
+  <button type="button" class="nav-search" data-search aria-haspopup="dialog"><span>Search</span><kbd><span data-mod>Ctrl</span> K</kbd></button>
+  <a class="nav-get" href="download.html" aria-current="page"><b>Download</b><span><span data-version>3.0.4</span><span data-os></span></span></a>
+  <button type="button" id="menu-button" class="menu-button" aria-expanded="false" aria-controls="menu">Menu</button>
+  <div id="progress" aria-hidden="true"></div>
+</header>
+<div id="menu" class="menu" hidden>
+  <nav aria-label="Menu">
+    <a href="./#tour">Screens</a>
+    <a href="./#features">Features</a>
+    <a href="./#try">Try it</a>
+    <a href="./#agents">AI agents</a>
+    <a href="./#security">Security</a>
+    <a href="./#rust">Rust</a>
+    <a href="./#source">Source</a>
+    <a href="download.html">Download</a>
+  </nav>
+  <button type="button" data-search>Search this site</button>
+</div>
+
+<dialog id="search" class="search" aria-label="Search this site">
+  <input id="search-input" type="text" placeholder="Where to?" aria-label="Search this site" role="combobox" aria-expanded="true" aria-controls="search-list" autocomplete="off" spellcheck="false">
+  <ul id="search-list" role="listbox" aria-label="Results"></ul>
+  <p><kbd>Enter</kbd> opens, <kbd>Esc</kbd> closes</p>
+</dialog>
+
+<main id="main">
+<section class="get-it" aria-labelledby="dl-title">
+  <h1 id="dl-title">Download Glyph</h1>
+  <p class="dl-state" id="dl-state" aria-live="polite">Version 3.0.4, released 6 December 2026</p>
+  <p class="dl-note" id="dl-note" hidden></p>
+
+  <div class="systems" role="tablist" aria-label="Your system">
+    <button role="tab" type="button" id="tab-windows" data-system="windows" aria-controls="panel-windows"><b>Windows</b><span id="mine-windows" hidden>This computer</span></button>
+    <button role="tab" type="button" id="tab-mac" data-system="mac" aria-controls="panel-mac"><b>macOS</b><span id="mine-mac" hidden>This computer</span></button>
+    <button role="tab" type="button" id="tab-linux" data-system="linux" aria-controls="panel-linux"><b>Linux</b><span id="mine-linux" hidden>This computer</span></button>
+  </div>
+
+  <div class="system" id="panel-windows" role="tabpanel" aria-labelledby="tab-windows">
+    <div>
+      <h2>Windows installer</h2>
+      <p>For 64-bit (x64) Windows. Includes the app, the command line and the agent server.</p>
+      <a class="btn get" data-file="win-setup" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-Setup-3.0.4.exe"><span>Download the installer</span><span class="size">18 MB</span></a>
+      <ul class="others"><li><a data-file="win-exe" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64.exe">App as a single file <span class="size">45 MB</span></a></li><li><a data-file="win-zip" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64.zip">Zip with all three programs <span class="size">25 MB</span></a></li><li><a data-file="win-cli" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64-cli.exe">Command line only <span class="size">15 MB</span></a></li></ul>
+    </div>
+    <div><h3>Then</h3><ol class="steps">
+      <li>Open the file you downloaded</li>
+      <li>If Windows warns about an unknown publisher, choose <b>More info</b>, then <b>Run anyway</b>. Glyph isn't code-signed yet</li>
+      <li>Start Glyph and add your first server</li>
+    </ol></div>
+  </div>
+
+  <div class="system" id="panel-mac" role="tabpanel" aria-labelledby="tab-mac">
+    <div>
+      <h2>macOS disk image</h2>
+      <p>One file for both Apple silicon and Intel Macs.</p>
+      <a class="btn get" data-file="mac-dmg" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal.dmg"><span>Download the disk image</span><span class="size">60 MB</span></a>
+      <ul class="others"><li><a data-file="mac-zip" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal.zip">Zip with all three programs <span class="size">55 MB</span></a></li><li><a data-file="mac-cli" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal-cli.tar.gz">Command line only <span class="size">12 MB</span></a></li></ul>
+    </div>
+    <div><h3>Then</h3><ol class="steps">
+      <li>Open the file and drag Glyph to Applications</li>
+      <li>Open Glyph once. macOS says it can't verify it, because it isn't signed with an Apple certificate</li>
+      <li>Go to System Settings, <b>Privacy &amp; Security</b>, and choose <b>Open Anyway</b></li>
+    </ol></div>
+  </div>
+
+  <div class="system" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux">
+    <div>
+      <fieldset class="distros">
+        <legend>Which Linux do you use?</legend>
+        <div>
+          <label><input type="radio" name="distro" value="arch"><span>Arch, Manjaro, EndeavourOS</span></label>
+          <label><input type="radio" name="distro" value="fedora"><span>Fedora 44 or newer</span></label>
+          <label><input type="radio" name="distro" value="ubuntu"><span>Ubuntu 26.04 or newer</span></label>
+          <label><input type="radio" name="distro" value="debian"><span>Debian testing</span></label>
+          <label><input type="radio" name="distro" value="ubuntu-old"><span>Ubuntu 22.04 or 24.04</span></label>
+          <label><input type="radio" name="distro" value="fedora-old"><span>Fedora 43 or older</span></label>
+          <label><input type="radio" name="distro" value="debian-old"><span>Debian 12 or 13</span></label>
+          <label><input type="radio" name="distro" value="mint"><span>Linux Mint 22</span></label>
+          <label><input type="radio" name="distro" value="other"><span>Something else</span></label>
+        </div>
+      </fieldset>
+      <p id="lin-ask">Browsers don't say which Linux you have. Choose it to get the right file.</p>
+    </div>
+    <div id="lin-result" aria-live="polite">
+      <p id="lin-why">One file that runs without installing. It needs a recent system, with glibc 2.43 or newer.</p>
+      <a class="btn get" id="lin-main" data-file="lin-appimage" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64.AppImage"><span id="lin-label">Download the AppImage</span><span class="size">30 MB</span></a>
+      <h3>Then</h3>
+      <ol class="steps" id="lin-steps"><li>Allow it to run <code>chmod +x Glyph-*.AppImage</code></li><li>Open it <code>./Glyph-*.AppImage</code></li></ol>
+      <ul class="others"><li><a data-file="lin-tar" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64.tar.gz">Archive with all three programs <span class="size">32 MB</span></a></li><li><a data-file="lin-cli" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64-cli.tar.gz">Command line only <span class="size">8.0 MB</span></a></li></ul>
+      <p class="small">For x64 computers. There is no ARM version for Linux yet.</p>
+    </div>
+  </div>
+  <p class="started" id="started" role="status" hidden></p>
+</section>
+
+<section class="by-script" aria-labelledby="script-h">
+  <div>
+    <h2 id="script-h">Or use one command</h2>
+    <p>For macOS and Linux. It checks every file against the release's checksums before installing. You can <a href="https://github.com/TheLunatic1/Glyph/blob/main/scripts/install.sh">read the script first</a>.</p>
+  </div>
+  <div>
+    <h3>Command line only</h3>
+    <div class="copy"><pre tabindex="0"><code id="cmd-cli">curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash</code></pre><button type="button" data-copy="cmd-cli" aria-label="Copy the command line install command">Copy</button></div>
+    <h3>Desktop app, command line and agent server</h3>
+    <div class="copy"><pre tabindex="0"><code id="cmd-desktop">curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash -s -- --desktop</code></pre><button type="button" data-copy="cmd-desktop" aria-label="Copy the full install command">Copy</button></div>
+    <p class="small">On Linux the desktop app needs glibc 2.43 or newer. Run <code>ldd --version</code> to see yours.</p>
+  </div>
+</section>
+
+<section class="files" id="files" aria-labelledby="files-h">
+  <h2 id="files-h">All files</h2>
+  <p>To check a download, compare its SHA-256 with the one listed here. On Windows run <code>Get-FileHash</code> and the file name in PowerShell, on macOS <code>shasum -a 256</code>, on Linux <code>sha256sum</code>.</p>
+  <ul class="file-rows" id="file-rows">
+    <li><b>Windows</b><div><a data-file="win-setup" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-Setup-3.0.4.exe">Glyph-Setup-3.0.4.exe</a></div><i>18 MB</i></li>
+    <li><b>Windows</b><div><a data-file="win-exe" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64.exe">Glyph-v3.0.4-windows-x64.exe</a></div><i>45 MB</i></li>
+    <li><b>Windows</b><div><a data-file="win-zip" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64.zip">Glyph-v3.0.4-windows-x64.zip</a></div><i>25 MB</i></li>
+    <li><b>Windows</b><div><a data-file="win-cli" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64-cli.exe">Glyph-v3.0.4-windows-x64-cli.exe</a></div><i>15 MB</i></li>
+    <li><b>macOS</b><div><a data-file="mac-dmg" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal.dmg">Glyph-v3.0.4-macos-universal.dmg</a></div><i>60 MB</i></li>
+    <li><b>macOS</b><div><a data-file="mac-zip" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal.zip">Glyph-v3.0.4-macos-universal.zip</a></div><i>55 MB</i></li>
+    <li><b>macOS</b><div><a data-file="mac-cli" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal-cli.tar.gz">Glyph-v3.0.4-macos-universal-cli.tar.gz</a></div><i>12 MB</i></li>
+    <li><b>Linux</b><div><a data-file="lin-appimage" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64.AppImage">Glyph-v3.0.4-linux-x64.AppImage</a></div><i>30 MB</i></li>
+    <li><b>Linux</b><div><a data-file="lin-tar" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64.tar.gz">Glyph-v3.0.4-linux-x64.tar.gz</a></div><i>32 MB</i></li>
+    <li><b>Linux</b><div><a data-file="lin-cli" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64-cli.tar.gz">Glyph-v3.0.4-linux-x64-cli.tar.gz</a></div><i>8.0 MB</i></li>
+  </ul>
+</section>
+
+<section class="news" id="notes" aria-labelledby="notes-h">
+  <h2 id="notes-h">What's new in <span data-version>3.0.4</span></h2>
+  <p class="news-title" id="note-title"></p>
+  <div class="notes" id="note-body"><p><a href="https://github.com/TheLunatic1/Glyph/releases">Read the release notes on GitHub</a></p></div>
+  <div class="older" id="older" hidden>
+    <h3>Earlier versions</h3>
+    <ul id="older-list"></ul>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="foot-bar">
+    <p><span class="dot" aria-hidden="true"></span>Newest version <b data-version>3.0.4</b></p>
+    <p>Released <b data-released>6 December 2026</b></p>
+    <p data-needs-repo hidden>Code last changed <b data-pushed></b></p>
+    <a href="#main">Back to top</a>
+  </div>
+  <div class="foot-cols">
+    <div><h2>Get Glyph</h2><ul>
+      <li><a href="download.html#windows">Windows</a></li>
+      <li><a href="download.html#mac">macOS</a></li>
+      <li><a href="download.html#linux">Linux</a></li>
+      <li><a href="download.html#files">All files and checksums</a></li>
+      <li><a href="https://github.com/TheLunatic1/glyph-app">Glyph Mobile for Android</a></li>
+    </ul></div>
+    <div><h2>Explore</h2><ul>
+      <li><a href="./#tour">Screens</a></li>
+      <li><a href="./#features">Features</a></li>
+      <li><a href="./#try">Try the command line</a></li>
+      <li><a href="./#keys">Keyboard shortcuts</a></li>
+      <li><a href="./#faq">Questions</a></li>
+    </ul></div>
+    <div><h2>Learn</h2><ul>
+      <li><a href="https://github.com/TheLunatic1/Glyph#readme">Full guide</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/docs/MCP.md">AI agent guide</a></li>
+      <li><a href="download.html#notes">What's new</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/SECURITY.md">Security policy</a></li>
+    </ul></div>
+    <div><h2>Project</h2><ul>
+      <li><a href="https://github.com/TheLunatic1/Glyph">Source code</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/issues">Report a bug</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/CONTRIBUTING.md">Contribute</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/LICENSE">Apache 2.0 licence</a></li>
+      <li><a href="https://github.com/TheLunatic1/Glyph/blob/main/THIRD-PARTY-NOTICES.md">Third-party notices</a></li>
+    </ul></div>
+  </div>
+  <div class="foot-play">
+    <label for="foot-input">Type a word and see it drawn</label>
+    <input id="foot-input" type="text" maxlength="10" placeholder="GLYPH" autocomplete="off" spellcheck="false">
+  </div>
+  <canvas id="foot-word" aria-hidden="true"></canvas>
+  <div class="foot-end">
+    <p>Made by <a href="https://github.com/TheLunatic1">TheLunatic1 (Salman Toha)</a>, written in Rust</p>
+    <p>No cookies or tracking. Your browser asks GitHub for the newest version.</p>
+  </div>
+</footer>
+</body>
+</html>

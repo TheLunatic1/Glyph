@@ -1,0 +1,418 @@
+[
+ {
+  "tag_name": "v3.0.4",
+  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.4",
+  "published_at": "2026-12-06T12:38:11Z",
+  "draft": false,
+  "prerelease": false,
+  "body": "## v3.0.4 \u2014 Vault Safety, Agent Access Controls & Reliability Fixes\n\n> **Before you update:** update `glyph-desktop`, `glyph-cli` and `glyph-mcp` together, and **update every computer that uses Sync before syncing again**. This version writes a new sync snapshot format and, on computers without a keychain, a new key-file format that Glyph 3.0.3 cannot read: a 3.0.3 device will report a wrong sync password until it is updated (see *Changes in behaviour*). `.glyph` server exports are unchanged and still open in older versions and in Glyph Mobile.\n\n### Security\n- **AI agents (MCP) now have an access level.** **Settings \u2192 AI Agents (MCP) \u2192 Agent access** is `Off`, `Read-only` or `Full` (stored in `~/.glyph/agent_access.json`). New installations start at `Read-only`; installations that already had an MCP client set up for Glyph start at `Full`. Read-only agents can list and read, but cannot run commands, change files, start tunnels or act on containers.\n- **Agents can no longer trust a server's host key on their own.** A connection started by an agent to a server whose key Glyph has never seen is refused with the fingerprint and a request to connect once in the app; a changed key is always refused. You can allow first-use trust for agents in Settings.\n- **The agent API stops while the App Lock is on.** Every request is answered with \"locked\" until you unlock.\n- **The API token is replaced every time Glyph starts**, and `glyph-mcp` checks that the program on the API port knows the token before sending it. Requests from web pages (an `Origin` header) or with a non-local `Host` are refused, and `glyph-mcp` refuses a `GLYPH_API_URL` that is not on this computer.\n- **Agent reverse tunnels are limited to loopback** on both ends unless you allow more in Settings.\n- **Updates fail closed.** An update is installed only if its SHA-256 is listed in the release's `SHA256SUMS.txt` and matches, checked after the download and again just before it runs. Previously a missing checksum file meant installing without a check. This is an integrity check; releases are still not signed. `glyph-cli update` stages files in a private, randomly named directory.\n- **`install.sh` fails closed too**: no checksum, no install (`--insecure-skip-checksum` exists for the case where no checksum is published). It no longer replaces an unrelated file named `glyph`.\n- **WebDAV sync requires `https://`.** Plain `http://` is allowed for `localhost`, or after you tick **Allow an http:// address** in Settings (or set `GLYPH_SYNC_ALLOW_INSECURE_HTTP=1`), because the WebDAV password would otherwise be sent unencrypted.\n- **No more second vault key.** If the keychain is unavailable or empty, Glyph no longer creates a new key and splits your vault between two keys; it uses the existing key file or stops with an explanation and changes nothing.\n- **Fallback key file:** on computers without a keychain, the key file no longer pretends to be encrypted with a key derived from your user and host name. It is now protected by file permissions only, or by a passphrase if you set `GLYPH_VAULT_PASSPHRASE`. Changing your user or host name no longer locks you out.\n- **App Lock:** wrong passcodes are slowed down after 5 attempts (30 seconds, doubling up to 15 minutes, also across restarts), in the desktop app and `glyph-cli`. New passcodes need at least 8 characters. While locked, the tray's server list is disabled, user actions are ignored and typed passwords in open forms are cleared. The App Lock is still a screen, not encryption.\n- **Copied secrets** are removed from the clipboard after 30 seconds (if the clipboard still holds them) and are excluded from clipboard history where the OS allows it.\n- **Links from the network** (for example a tunnel's URL) are opened only if they are plain `http://` or `https://` addresses.\n- **Downloads to a local folder** clean up server-supplied file names (no path separators, `..`, drive letters or Windows device names) and ask before replacing an existing file.\n- **Remote (`-R`) tunnels** started from the Tunnels page now ask the server to listen on `127.0.0.1` unless you enter another address.\n- **The TUI's background Stats and Docker panes** no longer accept and save unknown host keys. `glyph-cli` refuses unknown and changed keys when it has no terminal to ask on, and `--trust-host` never accepts a changed key without confirmation.\n- **The bundled `libzt.dll`** is checked against its recorded SHA-256 at build time, and the copy Glyph extracts at runtime is checked before it is loaded. A `GLYPH_LIBZT_PATH` override must be an absolute path in release builds.\n- **Container IDs** that could be read as command options are rejected.\n- **Release pipeline:** a release is built only after the full CI passes for that commit; all GitHub Actions are pinned to commit hashes; build jobs have read-only access; the tag is created only after every file and `SHA256SUMS.txt` are verified; published files are never replaced. `cargo-deny` and Dependabot now watch dependencies.\n\n### Fixes\n- **A damaged vault file is no longer treated as empty** (and then overwritten). Glyph shows an error, keeps a copy of the damaged file, and offers to restore the last good backup. Every save is atomic and keeps the previous file as `glyph_vault_v3.json.bak`. A vault written by a newer Glyph is refused instead of being overwritten.\n- **The desktop app and `glyph-cli` no longer overwrite each other's changes** to the vault, and the desktop app picks up CLI changes within a few seconds.\n- **Sync now carries edits and deletions** (newest change wins per record) and includes per-server secrets. Previously it only added items that were missing, so edits never arrived and deleted items came back. Known host keys and per-server command snippets are still not synced.\n- **Connecting:** closing the Connecting dialog now cancels the attempt, and opening a server that is already connecting or connected no longer starts a second session. The connection timeout no longer runs while you read a host-key prompt.\n- **One-time codes and other keyboard-interactive prompts** are shown to you (dialog in the desktop app, prompt in `glyph-cli`) instead of being answered with your password.\n- **Classic PEM private keys** (PKCS#1, PKCS#8, SEC1, such as AWS `.pem` files) and PuTTY `.ppk` keys can be used and imported.\n- **Disconnects:** a server window now stays open when the connection drops, keeps your terminal and unsaved editor text, and offers **Reconnect**. Tunnels release their local ports when a connection drops.\n- **Unsaved remote-file edits** are no longer lost when you go back, close the window, quit, install an update, or an agent acts on the same server: Glyph asks to save, discard or cancel. **Ctrl+S** saves.\n- **A failed or cancelled upload, save or download no longer destroys the file it was replacing**; the new file is written beside it and swapped in when complete.\n- **Remote commands can no longer hang forever:** commands have a time limit and an output limit, and copy, delete and container actions now report failure when the remote command fails instead of searching the output for \"error\".\n- **Terminal:** search no longer crashes in a session without scrollback; programs that query the terminal (cursor position, device attributes, colours) now get answers; bracketed paste and mouse reporting work in `vim`, `tmux`, `htop` and similar; the mouse wheel scrolls full-screen programs; double- and triple-click select a word or line; combining characters and dim text are drawn; highlights stay aligned after wide characters.\n- **Session recordings** no longer corrupt characters split across chunks, record the real terminal size and resizes, and never overwrite an existing file.\n- **VNC:** Ctrl+letter keys work, the mouse wheel no longer sticks, resizing the remote desktop no longer breaks the connection, server-supplied sizes are checked, the handshake has a 20-second limit, Hextile and ZRLE encodings are supported, and updates are requested only as fast as they are drawn.\n- **`glyph-cli exec`** exits with the remote command's exit status and writes remote stderr to stderr.\n- **TUI:** the App Lock passcode is asked once, before the full-screen interface starts, instead of inside it and repeatedly.\n- **Dashboard:** CPU no longer shows the logged-in user count on some hosts; disk usage shows the `/` filesystem instead of the first row of `df`; the statistics work when your login shell is not bash-like; the dashboard shows a waiting or \"unavailable\" state instead of 0 %; the \"shared hosting\" banner is gone.\n- **Hosts and groups:** choosing an identity no longer connects as `root` because the form pre-filled it; a group's default port now applies to its hosts; the tag filter matches tags inherited from groups; deleting a server that others use as a jump host warns you and clears those references.\n- **Importers:** PuTTY `.reg` files exported by `regedit` (UTF-16) are read; CSV handles quoted fields and a byte-order mark; OpenSSH config import follows `Include`, applies wildcard `Host` defaults, ignores `Match` blocks it cannot evaluate, uses the first value like OpenSSH, links `ProxyJump` hosts, and uses your local user name instead of `root`; SSH config export quotes values; DigitalOcean and Hetzner imports fetch every page.\n- **`.glyph` import** accepts files whose entries carry both `privateKey` and `privateKeyPath`.\n- **1-click MCP setup** no longer replaces a client configuration file it cannot parse. It edits only Glyph's entry, keeps comments, and saves a backup first.\n- **Updates:** pre-release versions are ordered correctly (`rc.10` after `rc.9`); if an update fails to apply after Glyph has quit, the old version is started again and the next launch says what went wrong.\n- **ZeroTier:** a first start that timed out can be retried without restarting Glyph; sockets are no longer leaked when a connection is cancelled; storage-migration problems are reported.\n- **Errors from the vault are shown** instead of the UI reporting success; destructive actions (deleting keys, identities, groups, secrets, snippets, tunnel profiles, known hosts, turning off the App Lock, `compose down`) now ask first.\n- **Startup problems are shown in a dialog** on Windows instead of failing silently, and starting Glyph a second time brings the running window forward.\n- **Slow work** (key generation, export and import encryption, passcode hashing, local folder listing) no longer freezes the window.\n- **Activity log** is written in the background and rotated at 2 MiB (`activity.log.1`).\n\n### Changes in behaviour\n- **Agent connections to servers you have never opened in Glyph now fail** with `host_key_unknown` until you connect once in the app or allow first-use trust in **Settings \u2192 AI Agents (MCP)**.\n- **Agents on a new installation are read-only** until you choose `Full`. Running commands, writing files, tunnels and container actions are refused with `read_only` at that level.\n- **`glyph_sftp_delete` no longer deletes a non-empty directory** unless `recursive: true` is passed, and refuses `/`, `.`, paths that climb with `..` and recursive deletion of top-level directories.\n- **`glyph_execute_command`** has a time limit (default 120 s, up to 1800 s with `timeoutSeconds`) and a 1 MiB output limit, and returns `stdout`, `stderr`, `exitCode` and `timedOut` alongside `output`. Cancelling the call in your MCP client stops the remote command.\n- **Agent-opened server windows are now shown** on screen (not forced to the front) instead of running hidden.\n- **Tools that cache the API token** must re-read `~/.glyph/mcp_token` after each Glyph start. A new `glyph-mcp` needs a desktop app of the same version.\n- **Updates without a matching `SHA256SUMS.txt` entry are refused** instead of installed unchecked.\n- **WebDAV sync over `http://`** to anything other than `localhost` stops with an error until you allow it in Settings.\n- **Sync snapshots are written in a new format** that Glyph 3.0.3 cannot read (it reports a wrong password); this version still reads old snapshots. A new sync location needs a passphrase of at least 8 characters.\n- **Key file (computers without a keychain):** an existing `.vault_key.bin` is converted to a new format the first time it is used, and the original is kept as `.vault_key.bin.v1.bak`. Glyph 3.0.3 cannot read the converted file.\n- **Remote (`-R`) tunnels saved by earlier versions** now listen on the server's `127.0.0.1` instead of `0.0.0.0`. To expose one publicly again, enter `0.0.0.0` in **Server listens on** and save the rule.\n- **Terminal shortcuts:** **Ctrl+C** copies only while text is selected and otherwise interrupts; a plain right-click copies and no longer pastes (use **Shift+Right-click**, **Shift+Insert** or **Ctrl+Shift+V**); in full-screen programs plain **Ctrl+V** and **Ctrl+F** go to the program. A multi-line paste into a program without bracketed paste, or any multi-line paste while Broadcast is on, asks first. Broadcast is now a list with an on-screen banner.\n- **The UDP option on the Tunnels page is gone**; it never did anything, and tunnels are TCP.\n- **New App Lock passcodes need at least 8 characters** (existing shorter passcodes still work). The setting is now called **App Lock** throughout the app and `glyph-cli`.\n- **New settings in Settings \u2192 Interface & Mode:** turn off the startup update check and the download of operating-system icons (stored in `desktop_prefs.json`).\n- **New environment variables:** `GLYPH_VAULT_PASSPHRASE` (protects the fallback key file), `GLYPH_VAULT_ALLOW_NEW_KEY=1` (start over with a new key when the old one is lost), `GLYPH_SYNC_ALLOW_INSECURE_HTTP=1`.\n- **Host form:** Username and Port may be left empty to take them from the identity or group. Hosts imported from an OpenSSH config without a `User` get your local login name instead of `root`.\n- **SFTP:** at most three transfers run at once per window; the rest wait in the queue. Transfers in progress appear on the server as hidden `.<name>.glyph-part-<id>` files.\n- **Windows installer:** no longer force-closes every `Glyph.exe`, `glyph-cli.exe` and `glyph-mcp.exe` on the computer, and no longer deletes every `*.dll`, `*.pak`, `*.dat` and `*.bin` file (or the whole `resources` folder) in the folder you choose. The files of Glyph v2 are removed by name, and only when that folder holds a Glyph v2 install. A silent install does not close a running Glyph; an interactive one tells you what will be disconnected and lets you cancel.\n- **TUI:** stopping or restarting a container asks you to press `y`.\n- **`glyph-cli connect`** exits with an error when the connection drops.\n- **CI check names changed** (\"Security Guard\" is now \"Known-indicator tripwire\"; new rustfmt, cargo-deny, script and installer jobs).\n\n### Not changed yet\n- The App Lock does not encrypt the vault; the vault key is not derived from the passcode.\n- Host names, user names, environment variables and port-knocking sequences in the vault file are not encrypted.\n- `.glyph` exports still contain server entries only and are not a full backup.\n- Releases are not code-signed and the checksum file is not signed.\n- Terminal output from quick terminals (local shell, serial, Telnet) and VNC still has no backpressure.\n- After **Continue with a new key** (vault key lost), passwords and keys saved under the old key stay unreadable in the vault; Sync and `.glyph` export stop with an error until those entries are re-entered or deleted.\n\n\n**Full Changelog**: https://github.com/TheLunatic1/Glyph/compare/v3.0.3...v3.0.4",
+  "assets": [
+   {
+    "name": "Glyph-Setup-3.0.4.exe",
+    "size": 18493568,
+    "digest": "sha256:d713cbaff131c5665c4a0a41fb30692cde72dae6f03d7fdcb8ac67d0401c5aee",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-Setup-3.0.4.exe"
+   },
+   {
+    "name": "Glyph-v3.0.4-linux-x64-cli.tar.gz",
+    "size": 8351389,
+    "digest": "sha256:b0636204ae5b78255877bdae523e92e82ab6b835fb4b342316931024a31cc84b",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64-cli.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.4-linux-x64.AppImage",
+    "size": 31230456,
+    "digest": "sha256:085c5fe6ad21ccfc8d344ab14257dfbe38ca1ae7c7c3f2dba449b10600c8c842",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64.AppImage"
+   },
+   {
+    "name": "Glyph-v3.0.4-linux-x64.tar.gz",
+    "size": 33238778,
+    "digest": "sha256:d580b65f3b885f2ee5ba84ca127267220bcc7b975bd6476514ab6e24f60eb8e0",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.4-macos-universal-cli.tar.gz",
+    "size": 12914181,
+    "digest": "sha256:ae15ad5c2d91fba8c6b10d3d30d864c9536eb74a0b28633c261e3fb80bd1076b",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal-cli.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.4-macos-universal.dmg",
+    "size": 62819986,
+    "digest": "sha256:fb4979106e66c1ca0b82ee73756d11185ad424ad54039054b6236939c7ed0def",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal.dmg"
+   },
+   {
+    "name": "Glyph-v3.0.4-macos-universal.zip",
+    "size": 57332558,
+    "digest": "sha256:aded7543f7904022eaad6aecedcb5010a5256191d9a7ac345459210d6e705ec6",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-macos-universal.zip"
+   },
+   {
+    "name": "Glyph-v3.0.4-windows-x64-cli.exe",
+    "size": 16043008,
+    "digest": "sha256:a12d7649e8f0448870ad6eb24f2ec5bfcc4352f440253fe0aeb69fa86c52133c",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64-cli.exe"
+   },
+   {
+    "name": "Glyph-v3.0.4-windows-x64.exe",
+    "size": 47044608,
+    "digest": "sha256:07a04673125bbd37f285a68b91a159d4fc26810015c828e5d4d03300b80e8a1d",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64.exe"
+   },
+   {
+    "name": "Glyph-v3.0.4-windows-x64.zip",
+    "size": 26397894,
+    "digest": "sha256:16e0adde6c98c9b827de2c7ff01e2e8c4ab7fda032a99338deed1e9749fa4886",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-windows-x64.zip"
+   },
+   {
+    "name": "latest-linux.yml",
+    "size": 26938,
+    "digest": "sha256:af1e968107ccb2fa26d16d0ccf78fb5c62bc4a8ca1a8107e7f95f46f7e6153bc",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/latest-linux.yml"
+   },
+   {
+    "name": "latest-mac.yml",
+    "size": 27102,
+    "digest": "sha256:3de756057522f0f4b0651e4f1fbfa8f484306024b08a13683fc30e54ab2bb3ce",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/latest-mac.yml"
+   },
+   {
+    "name": "latest.yml",
+    "size": 26918,
+    "digest": "sha256:0126781197cc5aae50302cd1f71f6715195fb38c90d365429dcefc6a74187d35",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/latest.yml"
+   },
+   {
+    "name": "SHA256SUMS.txt",
+    "size": 975,
+    "digest": "sha256:a0ece0de10931a72b0833714f9e16975c600ac021334c934fca900a2c4001fbb",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/SHA256SUMS.txt"
+   }
+  ]
+ },
+ {
+  "tag_name": "v3.0.3",
+  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.3",
+  "published_at": "2026-12-05T11:18:01Z",
+  "draft": false,
+  "prerelease": false,
+  "body": "",
+  "assets": [
+   {
+    "name": "Glyph-Setup-3.0.3.exe",
+    "size": 17508844,
+    "digest": "sha256:2f254a09bde02a175adea57a010e1cf329df653b0e31c38d431840c05159585e",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-Setup-3.0.3.exe"
+   },
+   {
+    "name": "Glyph-v3.0.3-linux-x64-cli.tar.gz",
+    "size": 7844449,
+    "digest": "sha256:0e96ba88fe943c5b70e4bea9d8783f05abe818fff03b2a7d0d06c89d892350f6",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-linux-x64-cli.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.3-linux-x64.AppImage",
+    "size": 31177208,
+    "digest": "sha256:8275f5747483128ed3b9756916d8989b26c4eef735fcce198c4434da27262fa2",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-linux-x64.AppImage"
+   },
+   {
+    "name": "Glyph-v3.0.3-linux-x64.tar.gz",
+    "size": 33068157,
+    "digest": "sha256:99d5b740f6287ac5404a8e00ece5556be57b4069e567425a94fca2a70759f44a",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-linux-x64.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.3-macos-universal-cli.tar.gz",
+    "size": 11923817,
+    "digest": "sha256:e2a898a81dd25e1d8ca7b0239f8cf6a0d3064b97f643f21f492e9b5a7f333a1f",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-macos-universal-cli.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.3-macos-universal.dmg",
+    "size": 53893972,
+    "digest": "sha256:fc019931d9479a0fb478ea679488838cc5d93088422783437f29d96808ee4340",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-macos-universal.dmg"
+   },
+   {
+    "name": "Glyph-v3.0.3-macos-universal.zip",
+    "size": 48713599,
+    "digest": "sha256:dbe911f77e5444fec68c250467c9c4e19ae1dab4483dbc6e9422c2704d4d8daa",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-macos-universal.zip"
+   },
+   {
+    "name": "Glyph-v3.0.3-windows-x64-cli.exe",
+    "size": 14736384,
+    "digest": "sha256:653207e80770487b99c72ce732b2cab2a04a53421de7512c1e7734d0f93a9091",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-windows-x64-cli.exe"
+   },
+   {
+    "name": "Glyph-v3.0.3-windows-x64.exe",
+    "size": 44086784,
+    "digest": "sha256:78028a05bff33377b551a06a11e4c77e68b6e00989810c67f30c4bed996e9c6e",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-windows-x64.exe"
+   },
+   {
+    "name": "Glyph-v3.0.3-windows-x64.zip",
+    "size": 24900354,
+    "digest": "sha256:54892a37123866a9108dcb2ec3e7d1e8913bd88cfd1aa0ddba1795059caf1644",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/Glyph-v3.0.3-windows-x64.zip"
+   },
+   {
+    "name": "latest-linux.yml",
+    "size": 10703,
+    "digest": "sha256:e0af51f66652428c552d70c7e5ae789c9cec76b1e47b5be8d8ba1b99315767fe",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/latest-linux.yml"
+   },
+   {
+    "name": "latest-mac.yml",
+    "size": 10867,
+    "digest": "sha256:65feae2b5f6095459eef0aefec9c359a6ade712c13ff2c435b6afb5c6d103d52",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/latest-mac.yml"
+   },
+   {
+    "name": "latest.yml",
+    "size": 10683,
+    "digest": "sha256:4315deb7dc7ee77d1e8a9e56ce327de142b23fdc28503b92ac9a59419b8ccccb",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/latest.yml"
+   },
+   {
+    "name": "SHA256SUMS.txt",
+    "size": 975,
+    "digest": "sha256:9100baeee60c2fc67a5a265416e2a7ed938f3ffd08d84d685254de8e5f367021",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.3/SHA256SUMS.txt"
+   }
+  ]
+ },
+ {
+  "tag_name": "v3.0.2",
+  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.2",
+  "published_at": "2026-12-01T09:40:01Z",
+  "draft": false,
+  "prerelease": false,
+  "body": "",
+  "assets": [
+   {
+    "name": "Glyph-Setup-3.0.2.exe",
+    "size": 13624020,
+    "digest": "sha256:c0cbcf6c7d5fb982f9711fd701431243a486d40ea8180884e28977a616d57886",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-Setup-3.0.2.exe"
+   },
+   {
+    "name": "Glyph-v3.0.2-linux-x64.AppImage",
+    "size": 24082936,
+    "digest": "sha256:e7ae3c2f19120db7a08ed67e35332c9588d9f4ecb3a0ef94f7c6eafe98367f29",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-v3.0.2-linux-x64.AppImage"
+   },
+   {
+    "name": "Glyph-v3.0.2-linux-x64.tar.gz",
+    "size": 25201324,
+    "digest": "sha256:c573ebf9e35d45de6b5db86ab527466f8ce9b7c5e02a3202c382a3f4bfd7ada4",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-v3.0.2-linux-x64.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.2-macos-universal.dmg",
+    "size": 45055592,
+    "digest": "sha256:e8c054a7e0e3dde38486dc0516227a794cfb7530b162450320c98d208d9c3c87",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-v3.0.2-macos-universal.dmg"
+   },
+   {
+    "name": "Glyph-v3.0.2-macos-universal.zip",
+    "size": 40927508,
+    "digest": "sha256:ac5b550a54c500f274a296d8913bc0bbd952825d3d3f79eb330e72182c331765",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-v3.0.2-macos-universal.zip"
+   },
+   {
+    "name": "Glyph-v3.0.2-windows-x64.exe",
+    "size": 45422080,
+    "digest": "sha256:40487edc3640bfd59c7b2827cb6016e4cf7ef6dc1b39efee9d78415c427ecd13",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-v3.0.2-windows-x64.exe"
+   },
+   {
+    "name": "Glyph-v3.0.2-windows-x64.zip",
+    "size": 20414940,
+    "digest": "sha256:5685cf33c55bd25267f2b0baecac126999df9c7b20419a41cf486d8e49fdf0d4",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/Glyph-v3.0.2-windows-x64.zip"
+   },
+   {
+    "name": "latest-linux.yml",
+    "size": 8111,
+    "digest": "sha256:82e4a44ac41a39b2ba938b2becf1a07d34e7f1dd1bf6bf243a322b8286b4df94",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/latest-linux.yml"
+   },
+   {
+    "name": "latest-mac.yml",
+    "size": 8275,
+    "digest": "sha256:43aec05d3ecbdbf181cf70c2957bc39b2f664f594fbbdb2c869e12e475806b29",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/latest-mac.yml"
+   },
+   {
+    "name": "latest.yml",
+    "size": 8091,
+    "digest": "sha256:a3dbf1558c6e39a5cc5b4a504a74f25a28163d011041ded0f1de02a3e74a6bc5",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/latest.yml"
+   },
+   {
+    "name": "SHA256SUMS.txt",
+    "size": 670,
+    "digest": "sha256:328cc54783d4924c45eeaf98a9878b33f7d8094297373533e56e74d1692bf8a0",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.2/SHA256SUMS.txt"
+   }
+  ]
+ },
+ {
+  "tag_name": "v3.0.1",
+  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.1",
+  "published_at": "2026-11-26T14:46:46Z",
+  "draft": false,
+  "prerelease": false,
+  "body": "",
+  "assets": [
+   {
+    "name": "Glyph-Setup-3.0.1.exe",
+    "size": 13234311,
+    "digest": "sha256:47d13008626c581783d90186e0e87421a7dece6918a9295999f1350ae3a1908e",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/Glyph-Setup-3.0.1.exe"
+   },
+   {
+    "name": "Glyph-v3.0.1-linux-x64.AppImage",
+    "size": 23566840,
+    "digest": "sha256:c8d4e707ce5e64af03e4e9b928ccd4acf93b8f570f031402e0450f0f47b87469",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/Glyph-v3.0.1-linux-x64.AppImage"
+   },
+   {
+    "name": "Glyph-v3.0.1-linux-x64.tar.gz",
+    "size": 24613313,
+    "digest": "sha256:355fcb9799b28377c24115d7a5d0c5627f23409bbf390884ed886d4a8073c498",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/Glyph-v3.0.1-linux-x64.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.1-macos-universal.dmg",
+    "size": 43812460,
+    "digest": "sha256:0fc633d3821f1745ffdecb627e8298f7ad9a225f9f2cf40b46ce3ffd17ffab65",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/Glyph-v3.0.1-macos-universal.dmg"
+   },
+   {
+    "name": "Glyph-v3.0.1-macos-universal.zip",
+    "size": 39756174,
+    "digest": "sha256:8a0c7939af0e1699ccdec2957b194535e9cdfee61d4b9364bb421f92b986e572",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/Glyph-v3.0.1-macos-universal.zip"
+   },
+   {
+    "name": "Glyph-v3.0.1-windows-x64.exe",
+    "size": 44130304,
+    "digest": "sha256:c284c63b5238b5d27ec33cea413ebec9ec07ab2610b03e46a43215cfd4727fdf",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/Glyph-v3.0.1-windows-x64.exe"
+   },
+   {
+    "name": "Glyph-v3.0.1-windows-x64.zip",
+    "size": 19870797,
+    "digest": "sha256:f9e22c1816df1d76aeff733b4da4cadbbc1c321f384e60434e1c1c7315914d73",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/Glyph-v3.0.1-windows-x64.zip"
+   },
+   {
+    "name": "latest-linux.yml",
+    "size": 6524,
+    "digest": "sha256:665a10c416fcdeb34210783d6a927bc6aca4e515ba6bae189d0794aa3b80e19e",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/latest-linux.yml"
+   },
+   {
+    "name": "latest-mac.yml",
+    "size": 6688,
+    "digest": "sha256:392686445d91a3728920a80f25ff1ce570573cb1c6a953e2fa92c9630cd37d40",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/latest-mac.yml"
+   },
+   {
+    "name": "latest.yml",
+    "size": 6504,
+    "digest": "sha256:78c880b1e483d8b6d54ed030a16f441b5a9fc17130b55f85614ba0b3fd29a142",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/latest.yml"
+   },
+   {
+    "name": "SHA256SUMS.txt",
+    "size": 670,
+    "digest": "sha256:16a3f6e53da3ec6c9289815c2250be4af08b339d7f99ab6a2c90331c24b292a5",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.1/SHA256SUMS.txt"
+   }
+  ]
+ },
+ {
+  "tag_name": "v3.0.0",
+  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.0",
+  "published_at": "2026-11-25T05:34:08Z",
+  "draft": false,
+  "prerelease": false,
+  "body": "",
+  "assets": [
+   {
+    "name": "Glyph-Setup-3.0.0.exe",
+    "size": 13196673,
+    "digest": "sha256:e880daa4ebc141aa6a49939c8b42e7020f4a1ef8d737ec7def708e2f187f2587",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-Setup-3.0.0.exe"
+   },
+   {
+    "name": "Glyph-v3.0.0-linux-x64.AppImage",
+    "size": 24910328,
+    "digest": "sha256:341e8a1e7c7227e685f5965e2779501a06273bd0f8d3551e8a8cd16f01df9aaf",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-linux-x64.AppImage"
+   },
+   {
+    "name": "Glyph-v3.0.0-linux-x64.tar.gz",
+    "size": 25930123,
+    "digest": "sha256:e2981eb89cdb7d41a437755f8d64f6d3e9055715e384adab3f8348caec1ca50c",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-linux-x64.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.0-macos-universal.dmg",
+    "size": 39450826,
+    "digest": "sha256:f0e73a90af9983c1137613fdd58442a4539d62e17f5e2e01347dbcf52483917b",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-macos-universal.dmg"
+   },
+   {
+    "name": "Glyph-v3.0.0-macos-universal.zip",
+    "size": 35426991,
+    "digest": "sha256:c37abedda9a01d4b6a7ffbacb1363c7d8599a38fc81c89791e688a8be038ea61",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-macos-universal.zip"
+   },
+   {
+    "name": "Glyph-v3.0.0-windows-x64.exe",
+    "size": 42561536,
+    "digest": "sha256:c040d03067d4c030f696aef33e0cb947f925784c88d347ab2dca07dcbbc7938d",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-windows-x64.exe"
+   },
+   {
+    "name": "Glyph-v3.0.0-windows-x64.zip",
+    "size": 18407794,
+    "digest": "sha256:9ab9e8ad970aab823b3e492c2b7d5c33cc51425cd6b701baa5cc1e1848d7d1bb",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/Glyph-v3.0.0-windows-x64.zip"
+   },
+   {
+    "name": "latest-linux.yml",
+    "size": 3908,
+    "digest": "sha256:626d46936b6a9f3c03e1db1acd2e9fe51da2936f3f0873b2ca299971c8ef3cd8",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/latest-linux.yml"
+   },
+   {
+    "name": "latest-mac.yml",
+    "size": 4072,
+    "digest": "sha256:947c40805a4e657de2f4dd1a70ec885b6c97b6559eb9a8f989b47391815ae9dc",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/latest-mac.yml"
+   },
+   {
+    "name": "latest.yml",
+    "size": 3888,
+    "digest": "sha256:6507e1b523971af81d9b820486e5591d6e9dddf9bf934eb788c3ccf13e2cecda",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/latest.yml"
+   },
+   {
+    "name": "SHA256SUMS.txt",
+    "size": 670,
+    "digest": "sha256:76aa046e552c93c31110e525439368b49959ea293fe307e08d311d01f923116a",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.0/SHA256SUMS.txt"
+   }
+  ]
+ }
+]
