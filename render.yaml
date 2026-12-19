@@ -4,8 +4,8 @@ services:
     name: glyph-website
     runtime: static
     rootDir: website
-    # Counts the code and refreshes the stored release list. If that fails, the
-    # site deploys with the files in the repository.
+    # Counts the code, marks changed files and refreshes the stored release list.
+    # If that fails, the site deploys with the files in the repository.
     buildCommand: "python3 update-release.py || true"
     staticPublishPath: ./public
     buildFilter:

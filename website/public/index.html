@@ -7,18 +7,39 @@
 <meta name="description" content="Glyph is an open-source desktop SSH client written in Rust for Windows, macOS and Linux, with a terminal, live server stats, files, containers, tunnels and remote desktop in one window.">
 <meta name="theme-color" content="#0f111a">
 <meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://glyph.nratlabs.com/">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Glyph">
+<meta property="og:url" content="https://glyph.nratlabs.com/">
 <meta property="og:title" content="Glyph: desktop SSH client">
 <meta property="og:description" content="Glyph is an open-source desktop SSH client written in Rust for Windows, macOS and Linux, with a terminal, live server stats, files, containers, tunnels and remote desktop in one window.">
-<meta property="og:image" content="https://raw.githubusercontent.com/TheLunatic1/Glyph/main/website/public/og.png">
+<meta property="og:image" content="https://glyph.nratlabs.com/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/IBMPlexSans-Medium-Latin1.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/IBMPlexMono-Bold-Latin1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css">
-<script src="site.js" defer></script>
-<script src="home.js" defer></script>
+<link rel="stylesheet" href="style.css?v=1c470b56">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Glyph",
+  "description": "Open-source desktop SSH client written in Rust, with a terminal, live server stats, files, containers, tunnels and remote desktop in one window.",
+  "url": "https://glyph.nratlabs.com/",
+  "downloadUrl": "https://glyph.nratlabs.com/download.html",
+  "image": "https://glyph.nratlabs.com/og.png",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows, macOS, Linux",
+  "license": "https://www.apache.org/licenses/LICENSE-2.0",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "Salman Toha", "url": "https://github.com/TheLunatic1" },
+  "sameAs": "https://github.com/TheLunatic1/Glyph"
+}
+</script>
+<script src="early.js?v=a3893942"></script>
+<script src="site.js?v=99d4df48" defer></script>
+<script src="home.js?v=5f4f3ef8" defer></script>
 </head>
 <body data-page="home">
 <a class="skip" href="#main">Skip to content</a>
@@ -92,46 +113,46 @@
     <button role="tab" id="t-vnc" aria-controls="p-vnc">VNC</button>
     <button role="tab" id="t-palette" aria-controls="p-palette">Quick search</button>
   </div>
-  <figure role="tabpanel" id="p-hosts" aria-labelledby="t-hosts">
+  <div role="tabpanel" id="p-hosts" aria-labelledby="t-hosts"><figure>
     <a href="img/hosts-1920.webp"><img src="img/hosts-1920.webp" srcset="img/hosts-960.webp 960w, img/hosts-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Glyph's main window with six saved servers, groups, tags and a Connect button on each" fetchpriority="high"></a>
     <figcaption>Every saved server with its group, tags and sign-in method. Search, filter, connect.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-dashboard" aria-labelledby="t-dashboard">
+  </figure></div>
+  <div role="tabpanel" id="p-dashboard" aria-labelledby="t-dashboard"><figure>
     <a href="img/dashboard-1920.webp"><img loading="lazy" src="img/dashboard-1920.webp" srcset="img/dashboard-960.webp 960w, img/dashboard-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Server dashboard with gauges for CPU, memory and disk, network speed, uptime and active users"></a>
     <figcaption>Live CPU, memory, disk, GPU and network for Linux servers. Click a card for per-core, per-disk and temperature details.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-terminal" aria-labelledby="t-terminal">
+  </figure></div>
+  <div role="tabpanel" id="p-terminal" aria-labelledby="t-terminal"><figure>
     <a href="img/terminal-1920.webp"><img loading="lazy" src="img/terminal-1920.webp" srcset="img/terminal-960.webp 960w, img/terminal-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Terminal showing container status and an application log with errors, warnings and addresses in colour"></a>
     <figcaption>Tabs, split panes and search. Errors, warnings and addresses are coloured as they scroll past, with rules you can edit.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-sftp" aria-labelledby="t-sftp">
+  </figure></div>
+  <div role="tabpanel" id="p-sftp" aria-labelledby="t-sftp"><figure>
     <a href="img/sftp-1920.webp"><img loading="lazy" src="img/sftp-1920.webp" srcset="img/sftp-960.webp 960w, img/sftp-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="File manager with the server's files on the left and the local computer's files on the right"></a>
     <figcaption>The server on one side, your computer or a second server on the other. Edit remote files in place.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-containers" aria-labelledby="t-containers">
+  </figure></div>
+  <div role="tabpanel" id="p-containers" aria-labelledby="t-containers"><figure>
     <a href="img/containers-1920.webp"><img loading="lazy" src="img/containers-1920.webp" srcset="img/containers-960.webp 960w, img/containers-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Container list with name, image, state and buttons to stop, start and restart"></a>
     <figcaption>Start, stop and restart Docker or Podman containers, read their logs and bring Compose projects up or down.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-tunnels" aria-labelledby="t-tunnels">
+  </figure></div>
+  <div role="tabpanel" id="p-tunnels" aria-labelledby="t-tunnels"><figure>
     <a href="img/tunnels-1920.webp"><img loading="lazy" src="img/tunnels-1920.webp" srcset="img/tunnels-960.webp 960w, img/tunnels-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Port forwarding page with three active tunnels and a saved Postgres profile"></a>
     <figcaption>Local, remote and SOCKS5 tunnels. Save one to a server and it can start each time you connect.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-commands" aria-labelledby="t-commands">
+  </figure></div>
+  <div role="tabpanel" id="p-commands" aria-labelledby="t-commands"><figure>
     <a href="img/commands-1920.webp"><img loading="lazy" src="img/commands-1920.webp" srcset="img/commands-960.webp 960w, img/commands-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Saved commands page with four snippets, each with Run and Group buttons"></a>
     <figcaption>Save the commands you repeat, with blanks to fill in. Run one here or on a whole group of servers.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-secrets" aria-labelledby="t-secrets">
+  </figure></div>
+  <div role="tabpanel" id="p-secrets" aria-labelledby="t-secrets"><figure>
     <a href="img/secrets-1920.webp"><img loading="lazy" src="img/secrets-1920.webp" srcset="img/secrets-960.webp 960w, img/secrets-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Secrets page listing three encrypted values by name with Copy buttons"></a>
     <figcaption>Tokens and passwords kept per server, encrypted. A copied secret is cleared from the clipboard after 30 seconds.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-vnc" aria-labelledby="t-vnc">
+  </figure></div>
+  <div role="tabpanel" id="p-vnc" aria-labelledby="t-vnc"><figure>
     <a href="img/vnc-1920.webp"><img loading="lazy" src="img/vnc-1920.webp" srcset="img/vnc-960.webp 960w, img/vnc-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Remote desktop page before connecting, with fields for host, port and VNC password"></a>
     <figcaption>See a server's desktop through the SSH connection, without opening a VNC port to the internet.</figcaption>
-  </figure>
-  <figure role="tabpanel" id="p-palette" aria-labelledby="t-palette">
+  </figure></div>
+  <div role="tabpanel" id="p-palette" aria-labelledby="t-palette"><figure>
     <a href="img/palette-1920.webp"><img loading="lazy" src="img/palette-1920.webp" srcset="img/palette-960.webp 960w, img/palette-1920.webp 1920w" sizes="(max-width:1560px) 94vw, 1440px" width="1920" height="1230" alt="Quick search open over the server list, with two matches for the word web"></a>
     <figcaption>Press Ctrl+K (Cmd+K on a Mac) and type a few letters to jump to any server, group or tool.</figcaption>
-  </figure>
+  </figure></div>
   <p class="note">Real screens from Glyph 3.0.4, filled with made-up servers. Select a picture to see it full size.</p>
 </section>
 
@@ -391,9 +412,9 @@ cargo build --workspace --release</code></pre>
 
 <section class="closing" id="download" aria-labelledby="closing-h">
   <div class="wall" aria-hidden="true">
-    <div><img loading="lazy" src="img/terminal-960.webp" alt=""><img loading="lazy" src="img/hosts-960.webp" alt=""><img loading="lazy" src="img/tunnels-960.webp" alt=""></div>
-    <div><img loading="lazy" src="img/dashboard-960.webp" alt=""><img loading="lazy" src="img/sftp-960.webp" alt=""><img loading="lazy" src="img/commands-960.webp" alt=""></div>
-    <div><img loading="lazy" src="img/containers-960.webp" alt=""><img loading="lazy" src="img/agent-960.webp" alt=""><img loading="lazy" src="img/secrets-960.webp" alt=""></div>
+    <div><img loading="lazy" src="img/terminal-960.webp" width="960" height="615" alt=""><img loading="lazy" src="img/hosts-960.webp" width="960" height="615" alt=""><img loading="lazy" src="img/tunnels-960.webp" width="960" height="615" alt=""></div>
+    <div><img loading="lazy" src="img/dashboard-960.webp" width="960" height="615" alt=""><img loading="lazy" src="img/sftp-960.webp" width="960" height="615" alt=""><img loading="lazy" src="img/commands-960.webp" width="960" height="615" alt=""></div>
+    <div><img loading="lazy" src="img/containers-960.webp" width="960" height="615" alt=""><img loading="lazy" src="img/agent-960.webp" width="960" height="615" alt=""><img loading="lazy" src="img/secrets-960.webp" width="960" height="615" alt=""></div>
   </div>
   <div class="closing-text">
     <h2 id="closing-h">Add your first server</h2>

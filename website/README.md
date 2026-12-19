@@ -6,7 +6,8 @@ Two static pages, with no framework and no build step. `public/` is the whole si
 |---|---|
 | `index.html`, `home.js` | Home page: screens, agent levels, the command-line demo |
 | `download.html`, `download.js` | Download page: picks a file for the visitor's system, checksums, release notes |
-| `site.js`, `style.css` | Shared: navigation, search, release details, the word drawn in characters |
+| `early.js`, `site.js`, `style.css` | Shared: navigation, search, release details, the word drawn in characters |
+| `llms.txt`, `robots.txt`, `sitemap.xml` | For AI agents and search engines |
 | `releases.json`, `code.json` | Stored release list and code figures, written by `update-release.py` |
 
 The navigation, search box and footer are written out in both pages. Change them in both.
@@ -34,12 +35,16 @@ GitHub answers 60 requests an hour from one address. When it refuses, the pages 
 
 The download links are matched by file name in `public/site.js` (`FILES`). Change them there if `release.yml` names a file differently. Every link points straight at a file, never at the releases page.
 
+After editing a script or the style sheet, run `python website/update-release.py`. It updates the `?v=` in both pages, which makes browsers fetch the new file. Render runs it on each deploy as well.
+
 ## What to update by hand
 
 - Feature text, when the app changes. Every claim must be true of the released app (see rule 12 in `AGENTS.md`).
 - The list of Linux systems and their glibc versions (`DISTROS` in `download.js`), when new ones come out.
 - The command-line demo in `home.js`, if `glyph-cli` changes what it prints.
 - The list of agent tools, when `docs/MCP.md` changes.
+- `llms.txt`, when a fact in it changes.
+- The address `https://glyph.nratlabs.com`, if the site moves: in the `<head>` of both pages, `robots.txt`, `sitemap.xml` and `llms.txt`.
 - The screens in `public/img/`. They show the real interface of 3.0.4 with invented servers and addresses reserved for documentation. Never publish a screen that shows a real server.
 
 ## Hosting on Render

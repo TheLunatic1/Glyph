@@ -1,13 +1,16 @@
-"""Writes two files the site reads. Render runs this on every deploy.
+"""Prepares the site's files. Render runs this on every deploy.
 
 public/code.json       lines per crate and number of tests, counted from crates/
 public/releases.json   the copy of the release list used when a visitor's browser
                        cannot reach GitHub; kept as it is if GitHub does not answer
+public/*.html          scripts and styles get a ?v= made from their content, so a
+                       browser never uses an old copy with a new page
 
     python website/update-release.py            asks GitHub
     python website/update-release.py file.json  uses a saved answer instead
 """
 
+import hashlib
 import json
 import pathlib
 import re
@@ -41,7 +44,23 @@ def count_code():
     print(f"code.json: {sum(lines.values())} lines, {tests} tests")
 
 
+def stamp_files():
+    public = SITE / "public"
+
+    def stamp(match):
+        data = (public / match[1]).read_bytes().replace(b"\r\n", b"\n")
+        return f'"{match[1]}?v={hashlib.sha256(data).hexdigest()[:8]}"'
+
+    for page in public.glob("*.html"):
+        old = page.read_text(encoding="utf-8")
+        new = re.sub(r'"([\w-]+\.(?:js|css))(?:\?v=\w+)?"', stamp, old)
+        if new != old:
+            page.write_text(new, encoding="utf-8", newline="\n")
+            print(f"{page.name}: new file versions")
+
+
 def main():
+    stamp_files()
     count_code()
     if len(sys.argv) > 1:
         answer = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))

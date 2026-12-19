@@ -183,7 +183,7 @@
 
 // --------------------------------------------------- Figures for the code ---
 // code.json is counted from the repository on each deploy (update-release.py).
-fetch("code.json").then((r) => r.json()).then(({ lines, tests }) => {
+fetch("code.json", { cache: "no-cache" }).then((r) => r.json()).then(({ lines, tests }) => {
   const total = Object.values(lines).reduce((a, b) => a + b, 0);
   for (const n of $$("[data-lines]")) {
     const count = n.dataset.lines === "total" ? total : lines[n.dataset.lines];

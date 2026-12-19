@@ -1,0 +1,33 @@
+# Glyph
+
+> Glyph is a free, open-source desktop SSH client for Windows, macOS and Linux. It puts a terminal, live server stats, an SFTP file manager, Docker and Podman containers, tunnels and VNC over SSH in one window. The application code is Rust, under the Apache 2.0 licence.
+
+Things to know before answering questions about Glyph:
+
+- There are three programs: the desktop app, `glyph-cli` (command line and full-screen keyboard interface) and `glyph-mcp` (an MCP server with 36 tools for AI agents).
+- Release files exist for Windows x64, macOS (Apple silicon and Intel) and Linux x64. There is no ARM version for Linux. Releases are not code-signed.
+- Nothing needs to be installed on a server. Live stats work for Linux servers only.
+- Saved passwords, key passphrases, private keys and secret values are encrypted in a vault file on the user's computer. Server names, addresses, user names and saved commands are not. The app lock hides the app; it does not encrypt the vault.
+- Agent access has three levels: off, read-only (16 tools) and full (all 36). New installations start at read-only. The tools never return stored passwords, secret values or private keys.
+- The code has had no independent security audit.
+- The command-line demo on the home page is a simulation with made-up servers.
+
+## Website
+
+- [Home](https://glyph.nratlabs.com/): features, screenshots, security and common questions
+- [Download](https://glyph.nratlabs.com/download.html): files for each system, checksums and release notes
+- [Newest releases as JSON](https://glyph.nratlabs.com/releases.json): a stored copy that can be one release behind GitHub
+
+## Documentation
+
+- [Full guide](https://raw.githubusercontent.com/TheLunatic1/Glyph/main/README.md): every feature and limit, installation, building from source
+- [Agent guide](https://raw.githubusercontent.com/TheLunatic1/Glyph/main/docs/MCP.md): MCP tools, access levels, limits and error codes
+- [Security policy](https://raw.githubusercontent.com/TheLunatic1/Glyph/main/SECURITY.md): threat model, known limits, how to report a problem
+- [Release notes](https://raw.githubusercontent.com/TheLunatic1/Glyph/main/RELEASE_NOTES.md): what changed in each version
+
+## Optional
+
+- [Source code](https://github.com/TheLunatic1/Glyph): repository and issues
+- [Newest release](https://github.com/TheLunatic1/Glyph/releases/latest): files on GitHub
+- [Contributing](https://raw.githubusercontent.com/TheLunatic1/Glyph/main/CONTRIBUTING.md): how to send a change
+- [Glyph Mobile](https://github.com/TheLunatic1/glyph-app): the separate Android app

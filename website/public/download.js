@@ -82,9 +82,10 @@ const ABOUT = {
       $(`panel-${t.dataset.system}`).hidden = !on;
       if (on && focus) t.focus({ preventScroll: true });
     }
-    $("dl-title").textContent = mine === os
-      ? `Glyph for your ${os === "mac" ? "Mac" : `${OS_NAMES[os]} computer`}`
-      : `Glyph for ${OS_NAMES[os]}`;
+    // Always two lines, so the page below does not move.
+    $("dl-title").replaceChildren(...(mine === os
+      ? ["Glyph for your ", el("br"), os === "mac" ? "Mac" : `${OS_NAMES[os]} computer`]
+      : ["Glyph for ", el("br"), OS_NAMES[os]]));
   };
   tabs.forEach((t, i) => {
     t.addEventListener("click", () => select(t.dataset.system, true));
@@ -104,8 +105,7 @@ const ABOUT = {
     if (sys.os) $(`mine-${sys.os}`).hidden = false;
     select(asked() || sys.os || "windows");
     const note = $("dl-note");
-    if (sys.phone) note.textContent = "You're on a phone or tablet. Glyph runs on a computer, so open this page there. The separate Android app is linked at the bottom.";
-    else if (!sys.os) note.textContent = "We couldn't tell which system you use. Choose it below.";
+    if (!sys.os && !sys.phone) note.textContent = "We couldn't tell which system you use. Choose it below.";
     else if (sys.arm && sys.os === "linux") note.textContent = "Your computer has an ARM processor. The Linux files are for x64 only, so they won't run on it.";
     else if (sys.arm && sys.os === "windows") note.textContent = "Your computer has an ARM processor. Glyph is built for x64. Windows 11 on ARM can run x64 apps, but Glyph isn't tested that way.";
     note.hidden = !note.textContent;

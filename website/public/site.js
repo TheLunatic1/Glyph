@@ -1,7 +1,6 @@
 // Shared by every page: navigation, search, release details and the name drawn
 // in characters. The pages stay readable and the downloads work without it.
 "use strict";
-document.documentElement.classList.add("js");
 
 const $ = (id) => document.getElementById(id);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -33,7 +32,7 @@ const OS_NAMES = { windows: "Windows", mac: "macOS", linux: "Linux" };
 const detectSystem = async () => {
   const ua = navigator.userAgent;
   const found = { os: null, arm: /aarch64|arm64/i.test(ua), phone: false, distro: null };
-  if (/Android|iPhone|iPad|Mobile/i.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1)) found.phone = true;
+  if (document.documentElement.classList.contains("phone")) found.phone = true; // set in early.js
   else if (/Windows/.test(ua)) found.os = "windows";
   else if (/Mac/.test(ua)) found.os = "mac";
   else if (/Linux|X11/.test(ua) && !/CrOS/.test(ua)) found.os = "linux";
@@ -147,8 +146,9 @@ onReleases.push(([newest]) => {
 
 // The page's own script, loaded after this one, adds its functions first.
 addEventListener("DOMContentLoaded", async () => {
+  document.documentElement.classList.add("ready");
   try {
-    const stored = usable(await (await fetch("releases.json")).json());
+    const stored = usable(await (await fetch("releases.json", { cache: "no-cache" })).json());
     if (stored.length) showReleases(stored, null);
   } catch { /* use GitHub alone */ }
   await refresh();
@@ -195,6 +195,7 @@ for (const a of $$("[data-scramble]")) {
   const move = (a) => {
     for (const l of links) l.classList.toggle("lit", l === a);
     marker.style.opacity = a ? 1 : 0;
+    marker.classList.toggle("hot", a !== current);
     if (!a) return;
     marker.style.width = `${a.offsetWidth}px`;
     marker.style.transform = `translateX(${a.offsetLeft}px)`;
@@ -325,7 +326,7 @@ for (const a of $$("[data-scramble]")) {
 
 // --------------------------------------------- A word drawn in characters ---
 const drawWord = (canvas, first, ink) => {
-  const HOT = "#7df9ff";
+  const HOT = "#fb923c";
   const ctx = canvas.getContext("2d");
   let word = first, cells = [], cw = 0, ch = 0, width = 0, pointer = null, visible = false, timer = 0, reveal = 0;
 
@@ -377,11 +378,11 @@ const drawWord = (canvas, first, ink) => {
       reveal += width / 14;
       for (const c of cells) if (c.x >= from && c.x < reveal) paint(c, ink);
     }
-    const radius = Math.max(46, width / 14);
+    const radius = Math.max(56, width / 10);
     for (const c of cells) {
       if (c.x >= reveal) continue;
       const near = pointer && Math.hypot(c.x - pointer.x, c.y - pointer.y) < radius;
-      if (near && Math.random() < 0.45) {
+      if (near && Math.random() < 0.6) {
         c.char = noise();
         c.hot = true;
         paint(c, HOT);
