@@ -218,7 +218,7 @@ summary:hover h3{color:var(--brand-3);transform:translateX(10px)}
 .keys>p{margin-top:22px;color:var(--text)}
 
 .source{padding-top:0}
-.stats{display:grid;grid-template-columns:repeat(2,auto) minmax(0,1fr) minmax(0,1.6fr);gap:16px clamp(32px,6vw,110px);margin-top:clamp(36px,4.4vw,72px)}
+.stats{display:flex;flex-wrap:wrap;justify-content:space-between;gap:28px clamp(32px,4vw,80px);margin-top:clamp(36px,4.4vw,72px)}
 .stats div{display:flex;flex-direction:column-reverse;justify-content:flex-end}
 .stats dd{font-size:clamp(30px,4.2vw,64px);font-weight:500;letter-spacing:-.03em;line-height:1.1;color:var(--brand-3)}
 .stats dt{color:#c3c8d6}
@@ -387,7 +387,6 @@ html:not(.js) #foot-word,html:not(.js) #wordmark{display:none}
   .tabs button{flex:none}
   .tour figure img,.agents-see img{aspect-ratio:1/1;object-fit:cover;object-position:34% 0}
   #p-hosts img{object-position:0 0}
-  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
   summary{grid-template-columns:minmax(0,1fr) 32px;min-height:84px}
   .tags{grid-row:2}
   .notes summary::after{grid-column:3}

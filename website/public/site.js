@@ -72,44 +72,70 @@ const usable = (list) => list.filter((r) => !r.draft && !r.prerelease
   && r.html_url.startsWith(`${REPO}/releases/`)
   && r.assets.length && r.assets.every((a) => a.browser_download_url.startsWith(`${REPO}/releases/download/`)));
 
-const api = async (path) => {
+// A page asks GitHub when it opens, then every five minutes while it is being
+// looked at. GitHub allows 60 questions an hour per address; this uses 24.
+const FRESH = 300000;
+const api = async (path, trim) => {
   const key = `glyph:${path}`;
   let kept = null;
   try { kept = JSON.parse(localStorage.getItem(key)); } catch { /* storage is off */ }
-  if (kept && Date.now() - kept.at < 600000) return kept.data;
+  if (kept && Date.now() - kept.at < FRESH - 5000) return kept.data;
   try {
     const answer = await fetch(`https://api.github.com/repos/TheLunatic1/Glyph${path}`);
     if (!answer.ok) throw new Error(`GitHub answered ${answer.status}`);
-    const data = await answer.json();
+    const data = trim(await answer.json());
     try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), data })); } catch { /* not kept */ }
     return data;
   } catch (e) {
-    // GitHub allows 60 questions an hour per address. An older answer, up to a
-    // day, still helps.
+    // An older answer, up to a day, still helps.
     if (kept && Date.now() - kept.at < 86400000) return kept.data;
     throw e;
   }
+};
+const trimRepo = ({ stargazers_count, forks_count, pushed_at }) => ({ stargazers_count, forks_count, pushed_at });
+const trimReleases = (list) => list.map(({ tag_name, html_url, published_at, draft, prerelease, body, assets }, i) => ({
+  tag_name, html_url, published_at, draft, prerelease,
+  body: i < 5 ? body || "" : "",
+  assets: assets.map(({ name, size, digest, browser_download_url, download_count }) => ({ name, size, digest, browser_download_url, download_count })),
+}));
+
+// A release says which C library its Linux files need ("glibc 2.35"). Releases
+// up to 3.0.4 do not; that desktop app needs 2.43.
+const glibcOf = (release) => (/^\*\*Linux:\*\*.*?glibc (\d+\.\d+)/m.exec(release.body) || [])[1] || "2.43";
+
+const setText = (selector, text) => {
+  for (const n of $$(selector)) if (n.textContent !== text) n.textContent = text;
 };
 
 // Each function in onReleases gets the copy stored on this site first, then
 // GitHub's answer. Every link therefore works even if GitHub does not reply.
 const onReleases = [];
-const loadReleases = async () => {
-  const show = (list, live) => { for (const f of onReleases) f(list, live); };
-  let stored = [];
-  try { stored = usable(await (await fetch("releases.json")).json()); } catch { /* use GitHub alone */ }
-  if (stored.length) show(stored, null);
+let shown = [];
+const showReleases = (list, live) => { shown = list; for (const f of onReleases) f(list, live); };
+const refresh = async () => {
+  api("", trimRepo).then((repo) => {
+    setText("[data-stars]", repo.stargazers_count.toLocaleString("en"));
+    setText("[data-forks]", repo.forks_count.toLocaleString("en"));
+    setText("[data-pushed]", dateOf(repo.pushed_at));
+    for (const n of $$("[data-needs-repo]")) n.hidden = false;
+  }).catch(() => { /* these figures stay as they are, or hidden */ });
   try {
-    const fresh = usable(await api("/releases?per_page=5"));
+    const all = await api("/releases?per_page=100", trimReleases);
+    const fresh = usable(all);
     if (!fresh.length) throw new Error("no release");
-    show(fresh, true);
+    showReleases(fresh, true);
+    const count = all.flatMap((r) => r.assets).filter((f) => !/\.(yml|txt|blockmap)$/.test(f.name)).reduce((sum, f) => sum + f.download_count, 0);
+    setText("[data-downloads]", count.toLocaleString("en"));
+    for (const n of $$("[data-needs-downloads]")) n.hidden = false;
   } catch {
-    if (stored.length) show(stored, false);
+    if (shown.length) showReleases(shown, false);
   }
 };
+
 onReleases.push(([newest]) => {
-  for (const n of $$("[data-version]")) n.textContent = versionOf(newest);
-  for (const n of $$("[data-released]")) n.textContent = dateOf(newest.published_at);
+  setText("[data-version]", versionOf(newest));
+  setText("[data-released]", dateOf(newest.published_at));
+  setText("[data-glibc]", glibcOf(newest));
   for (const a of $$("a[data-file]")) {
     const file = fileOf(newest, a.dataset.file);
     if (!file) continue;
@@ -118,15 +144,23 @@ onReleases.push(([newest]) => {
     if (size) size.textContent = sizeOf(file.size);
   }
 });
-// The page's own script, loaded after this one, adds its functions first.
-addEventListener("DOMContentLoaded", loadReleases);
 
-api("").then((repo) => {
-  for (const n of $$("[data-stars]")) n.textContent = repo.stargazers_count.toLocaleString("en");
-  for (const n of $$("[data-forks]")) n.textContent = repo.forks_count.toLocaleString("en");
-  for (const n of $$("[data-pushed]")) n.textContent = dateOf(repo.pushed_at);
-  for (const n of $$("[data-needs-repo]")) n.hidden = false;
-}).catch(() => { /* these figures stay hidden */ });
+// The page's own script, loaded after this one, adds its functions first.
+addEventListener("DOMContentLoaded", async () => {
+  try {
+    const stored = usable(await (await fetch("releases.json")).json());
+    if (stored.length) showReleases(stored, null);
+  } catch { /* use GitHub alone */ }
+  await refresh();
+  let last = Date.now();
+  const again = () => {
+    if (document.hidden || Date.now() - last < FRESH) return;
+    last = Date.now();
+    refresh();
+  };
+  setInterval(again, 30000);
+  document.addEventListener("visibilitychange", again);
+});
 
 // ------------------------------------------------------------- Navigation ---
 const NOISE = "01<>/|=+*#$%&[]{}~_-:;";

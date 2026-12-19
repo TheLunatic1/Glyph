@@ -315,18 +315,18 @@
 <section class="rust" id="rust" aria-labelledby="rust-h">
   <h2 id="rust-h">Written in Rust</h2>
   <p class="rust-lead">The windows, the terminal, the SSH connection and the agent server are native programs. There is no web browser packed inside.</p>
-  <h3 class="rust-sub">78,000 lines, tests included, in seven parts</h3>
+  <h3 class="rust-sub"><span data-lines="total">78,158</span> lines, tests included, in seven parts</h3>
   <ul class="parts">
-    <li class="p1"><b>glyph-desktop</b><span>33,400 lines</span><p>The app and its windows</p></li>
-    <li class="p2"><b>glyph-core</b><span>24,400 lines</span><p>Vault, SSH, files, tunnels, sync</p></li>
-    <li class="p3"><b>glyph-api</b><span>5,600 lines</span><p>Local link between app and agents</p></li>
-    <li class="p4"><b>glyph-cli</b><span>5,400 lines</span><p>Command line</p></li>
-    <li class="p5"><b>glyph-mcp</b><span>3,800 lines</span><p>Agent server</p></li>
-    <li class="p6"><b>glyph-terminal</b><span>2,900 lines</span><p>The terminal</p></li>
-    <li class="p7"><b>glyph-vnc</b><span>2,700 lines</span><p>Remote desktop</p></li>
+    <li class="p1"><b>glyph-desktop</b><span><span data-lines="glyph-desktop">33,419</span> lines</span><p>The app and its windows</p></li>
+    <li class="p2"><b>glyph-core</b><span><span data-lines="glyph-core">24,377</span> lines</span><p>Vault, SSH, files, tunnels, sync</p></li>
+    <li class="p3"><b>glyph-api</b><span><span data-lines="glyph-api">5,579</span> lines</span><p>Local link between app and agents</p></li>
+    <li class="p4"><b>glyph-cli</b><span><span data-lines="glyph-cli">5,396</span> lines</span><p>Command line</p></li>
+    <li class="p5"><b>glyph-mcp</b><span><span data-lines="glyph-mcp">3,799</span> lines</span><p>Agent server</p></li>
+    <li class="p6"><b>glyph-terminal</b><span><span data-lines="glyph-terminal">2,873</span> lines</span><p>The terminal</p></li>
+    <li class="p7"><b>glyph-vnc</b><span><span data-lines="glyph-vnc">2,715</span> lines</span><p>Remote desktop</p></li>
   </ul>
   <ul class="rust-facts">
-    <li><h3>393 automated tests</h3><p>They run on Windows, macOS and Linux before a release is built.</p></li>
+    <li><h3><span data-tests>393</span> automated tests</h3><p>They run on Windows, macOS and Linux before a release is built.</p></li>
     <li><h3>No OpenSSL</h3><p>Encrypted connections use russh, rustls and ring. The build stops if OpenSSL gets in.</p></li>
     <li><h3>Not only Rust</h3><p>Optional ZeroTier support uses a C++ library, and ring contains C and assembly.</p></li>
   </ul>
@@ -353,6 +353,7 @@
   <dl class="stats" data-needs-repo hidden>
     <div><dt>Stars</dt><dd data-stars></dd></div>
     <div><dt>Forks</dt><dd data-forks></dd></div>
+    <div data-needs-downloads hidden><dt>File downloads</dt><dd data-downloads></dd></div>
     <div><dt>Newest version</dt><dd data-version>3.0.4</dd></div>
     <div><dt>Code last changed</dt><dd data-pushed></dd></div>
   </dl>
@@ -382,7 +383,7 @@ cargo build --workspace --release</code></pre>
     <details><summary><h3>Do I need to install anything on my servers?</h3></summary><p>No. Glyph uses the SSH access you already have. Containers need Docker or Podman on the server, and remote desktop needs a VNC server running there.</p></details>
     <details><summary><h3>Can I bring servers from another app?</h3></summary><p>Yes, from an OpenSSH config file, a PuTTY registry export or a CSV file, and from DigitalOcean, Hetzner Cloud and Tailscale accounts.</p></details>
     <details><summary><h3>Can I use it on several computers?</h3></summary><p>Yes. Sync keeps an encrypted copy in a shared folder or on WebDAV, and merges changes when you run it. Use the same Glyph version everywhere.</p></details>
-    <details><summary><h3>Will it run on my Linux?</h3></summary><p>The desktop app in this release needs a recent system, such as Arch, Fedora 44 or Ubuntu 26.04. The command line also runs on older ones. Choose yours on the <a href="download.html#linux">download page</a> and it picks the right file.</p></details>
+    <details><summary><h3>Will it run on my Linux?</h3></summary><p>Choose your system on the <a href="download.html#linux">download page</a> and it picks a file that runs there. The desktop app in version <span data-version>3.0.4</span> needs glibc <span data-glibc>2.43</span> or newer, on an x64 computer. <code>ldd --version</code> shows yours.</p></details>
     <details><summary><h3>Is there a phone app?</h3></summary><p>Glyph Mobile is a separate project for Android. It reads the same <code>.glyph</code> server files.</p></details>
     <details><summary><h3>How do updates work?</h3></summary><p>The app checks GitHub shortly after it starts, shows what changed and offers to install. You can turn the check off in Settings.</p></details>
   </div>
@@ -407,6 +408,7 @@ cargo build --workspace --release</code></pre>
   <div class="foot-bar">
     <p><span class="dot" aria-hidden="true"></span>Newest version <b data-version>3.0.4</b></p>
     <p>Released <b data-released>6 December 2026</b></p>
+    <p data-needs-repo hidden><b data-stars></b> stars, <b data-forks></b> forks</p>
     <p data-needs-repo hidden>Code last changed <b data-pushed></b></p>
     <a href="#main">Back to top</a>
   </div>

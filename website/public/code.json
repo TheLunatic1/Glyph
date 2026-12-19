@@ -1,0 +1,12 @@
+{
+ "lines": {
+  "glyph-api": 5579,
+  "glyph-cli": 5396,
+  "glyph-core": 24377,
+  "glyph-desktop": 33419,
+  "glyph-mcp": 3799,
+  "glyph-terminal": 2873,
+  "glyph-vnc": 2715
+ },
+ "tests": 393
+}

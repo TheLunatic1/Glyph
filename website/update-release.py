@@ -1,6 +1,8 @@
-"""Writes public/releases.json, the copy of the release list the site uses when
-a visitor's browser cannot reach GitHub. Render runs this on every deploy. If
-GitHub does not answer, the existing file is kept.
+"""Writes two files the site reads. Render runs this on every deploy.
+
+public/code.json       lines per crate and number of tests, counted from crates/
+public/releases.json   the copy of the release list used when a visitor's browser
+                       cannot reach GitHub; kept as it is if GitHub does not answer
 
     python website/update-release.py            asks GitHub
     python website/update-release.py file.json  uses a saved answer instead
@@ -8,11 +10,13 @@ GitHub does not answer, the existing file is kept.
 
 import json
 import pathlib
+import re
 import sys
 import urllib.request
 
 URL = "https://api.github.com/repos/TheLunatic1/Glyph/releases?per_page=5"
-OUT = pathlib.Path(__file__).parent / "public" / "releases.json"
+SITE = pathlib.Path(__file__).resolve().parent
+OUT = SITE / "public" / "releases.json"
 
 
 def trim(release):
@@ -25,14 +29,27 @@ def trim(release):
     return out
 
 
+def count_code():
+    lines, tests = {}, 0
+    for crate in sorted((SITE.parent / "crates").iterdir()):
+        for file in crate.rglob("*.rs"):
+            text = file.read_text(encoding="utf-8")
+            lines[crate.name] = lines.get(crate.name, 0) + text.count("\n")
+            tests += len(re.findall(r"#\[(?:tokio::)?test\b", text))
+    result = json.dumps({"lines": lines, "tests": tests}, indent=1) + "\n"
+    (SITE / "public" / "code.json").write_text(result, encoding="utf-8", newline="\n")
+    print(f"code.json: {sum(lines.values())} lines, {tests} tests")
+
+
 def main():
+    count_code()
     if len(sys.argv) > 1:
         answer = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
     else:
         request = urllib.request.Request(URL, headers={"User-Agent": "glyph-website"})
         with urllib.request.urlopen(request, timeout=20) as reply:
             answer = json.load(reply)
-    releases = [trim(r) for r in answer if not r["draft"] and not r["prerelease"]]
+    releases = [trim(r) for r in answer if not r["draft"] and not r["prerelease"]][:5]
     if not releases or not releases[0]["assets"]:
         raise SystemExit("GitHub returned no usable release; keeping the old file")
     # The page shows notes for the newest version only.

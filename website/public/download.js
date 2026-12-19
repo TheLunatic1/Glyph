@@ -1,18 +1,17 @@
 "use strict";
 
-// What the released Linux files need, read from the files of 3.0.4: the desktop
-// app uses functions from glibc 2.43, the command line from 2.34. If a later
-// build needs something else, change this table and the Linux text in the HTML.
+// The C library (glibc) each system has. Compared with what the newest release
+// needs, this decides between the desktop app and the command line.
 const DISTROS = {
-  arch: { name: "Arch, Manjaro and EndeavourOS", app: true, fuse: "sudo pacman -S fuse3" },
-  fedora: { name: "Fedora 44 and newer", app: true, fuse: "sudo dnf install fuse3" },
-  ubuntu: { name: "Ubuntu 26.04 and newer", app: true, fuse: "sudo apt install fuse3" },
-  debian: { name: "Debian testing", app: true, fuse: "sudo apt install fuse3" },
-  "fedora-old": { name: "Fedora 43 and older", app: false },
-  "ubuntu-old": { name: "Ubuntu 22.04 and 24.04", app: false },
-  "debian-old": { name: "Debian 12 and 13", app: false },
-  mint: { name: "Linux Mint 22", app: false },
-  other: { name: "other systems", app: null },
+  arch: { name: "Arch, Manjaro and EndeavourOS", glibc: 2.44, fuse: "sudo pacman -S fuse3" },
+  fedora: { name: "Fedora 44 and newer", glibc: 2.43, fuse: "sudo dnf install fuse3" },
+  ubuntu: { name: "Ubuntu 26.04 and newer", glibc: 2.43, fuse: "sudo apt install fuse3" },
+  debian: { name: "Debian testing", glibc: 2.43, fuse: "sudo apt install fuse3" },
+  "fedora-old": { name: "Fedora 42 and 43", glibc: 2.41, fuse: "sudo dnf install fuse3" },
+  "ubuntu-old": { name: "Ubuntu 22.04 and 24.04", glibc: 2.35, fuse: "sudo apt install fuse3" },
+  "debian-old": { name: "Debian 12 and 13", glibc: 2.36, fuse: "sudo apt install fuse3" },
+  mint: { name: "Linux Mint 22", glibc: 2.39, fuse: "sudo apt install fuse3" },
+  other: { name: "other systems", glibc: null },
 };
 const ABOUT = {
   "win-setup": ["Windows", "Installer with the app, command line and agent server"],
@@ -47,14 +46,15 @@ const ABOUT = {
     $("lin-ask").hidden = Boolean(picked);
     if (!picked) return;
     const d = DISTROS[picked.value];
-    const cli = d.app === false;
+    const need = newest ? glibcOf(newest) : "2.43";
+    const cli = d.glibc !== null && d.glibc < Number(need);
     $("lin-main").dataset.file = cli ? "lin-cli" : "lin-appimage";
     $("lin-label").textContent = cli ? "Download the command line" : "Download the AppImage";
     $("lin-why").textContent = {
-      true: `The right file for ${d.name}. It runs without installing.`,
-      false: `The desktop app in this release needs a newer system than ${d.name}. The command line works there, and has a full-screen keyboard interface.`,
-      null: "Run ldd --version first. The desktop app needs glibc 2.43 or newer, the command line 2.34 or newer. Systems without glibc, such as Alpine, can't run either.",
-    }[d.app];
+      app: `The right file for ${d.name}. It runs without installing.`,
+      cli: `The desktop app in this release needs a newer system than ${d.name}. The command line works there, and has a full-screen keyboard interface.`,
+      ask: `Run ldd --version first. The desktop app needs glibc ${need} or newer. Systems without glibc, such as Alpine, can't run it.`,
+    }[d.glibc === null ? "ask" : cli ? "cli" : "app"];
     const steps = cli ? [
       ["Unpack it ", code("tar xzf Glyph-*-linux-x64-cli.tar.gz")],
       ["Start it ", code("./glyph-cli")],
@@ -127,7 +127,11 @@ const ABOUT = {
   });
 
   // ------------------------------------------------ Files and checksums ---
+  let listed = "";
   const showFiles = () => {
+    const key = newest.assets.map((f) => f.name + f.digest).join();
+    if (key === listed) return;
+    listed = key;
     $("file-rows").replaceChildren(...Object.entries(ABOUT).flatMap(([key, [os, what]]) => {
       const file = fileOf(newest, key);
       if (!file) return [];
@@ -190,14 +194,14 @@ const ABOUT = {
     const title = (/^## .*?[\d.]+\s*[\u2014\u2013-]\s*(.+)/m.exec(newest.body) || [])[1] || "";
     $("note-title").textContent = title.replace(/[*`]/g, "");
     $("note-body").replaceChildren(...notes(newest.body));
-    const earlier = releases.slice(1);
+    const earlier = releases.slice(1, 5);
     $("older").hidden = !earlier.length;
     $("older-list").replaceChildren(...earlier.map((r) => el("li", {}, el("a", { href: r.html_url }, el("b", { textContent: versionOf(r) }), el("span", { textContent: dateOf(r.published_at) })))));
   };
 
   onReleases.push((releases, live) => {
     newest = releases[0];
-    linkLinux();
+    showDistro();
     showFiles();
     showNotes(releases);
     $("dl-state").textContent = live === false

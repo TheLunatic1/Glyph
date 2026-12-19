@@ -112,7 +112,7 @@
           <label><input type="radio" name="distro" value="ubuntu"><span>Ubuntu 26.04 or newer</span></label>
           <label><input type="radio" name="distro" value="debian"><span>Debian testing</span></label>
           <label><input type="radio" name="distro" value="ubuntu-old"><span>Ubuntu 22.04 or 24.04</span></label>
-          <label><input type="radio" name="distro" value="fedora-old"><span>Fedora 43 or older</span></label>
+          <label><input type="radio" name="distro" value="fedora-old"><span>Fedora 42 or 43</span></label>
           <label><input type="radio" name="distro" value="debian-old"><span>Debian 12 or 13</span></label>
           <label><input type="radio" name="distro" value="mint"><span>Linux Mint 22</span></label>
           <label><input type="radio" name="distro" value="other"><span>Something else</span></label>
@@ -121,7 +121,7 @@
       <p id="lin-ask">Browsers don't say which Linux you have. Choose it to get the right file.</p>
     </div>
     <div id="lin-result" aria-live="polite">
-      <p id="lin-why">One file that runs without installing. It needs a recent system, with glibc 2.43 or newer.</p>
+      <p id="lin-why">One file that runs without installing. It needs glibc <span data-glibc>2.43</span> or newer.</p>
       <a class="btn get" id="lin-main" data-file="lin-appimage" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64.AppImage"><span id="lin-label">Download the AppImage</span><span class="size">30 MB</span></a>
       <h3>Then</h3>
       <ol class="steps" id="lin-steps"><li>Allow it to run <code>chmod +x Glyph-*.AppImage</code></li><li>Open it <code>./Glyph-*.AppImage</code></li></ol>
@@ -142,7 +142,7 @@
     <div class="copy"><pre tabindex="0"><code id="cmd-cli">curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash</code></pre><button type="button" data-copy="cmd-cli" aria-label="Copy the command line install command">Copy</button></div>
     <h3>Desktop app, command line and agent server</h3>
     <div class="copy"><pre tabindex="0"><code id="cmd-desktop">curl -fsSL https://raw.githubusercontent.com/TheLunatic1/Glyph/main/scripts/install.sh | bash -s -- --desktop</code></pre><button type="button" data-copy="cmd-desktop" aria-label="Copy the full install command">Copy</button></div>
-    <p class="small">On Linux the desktop app needs glibc 2.43 or newer. Run <code>ldd --version</code> to see yours.</p>
+    <p class="small">On Linux the desktop app needs glibc <span data-glibc>2.43</span> or newer. Run <code>ldd --version</code> to see yours.</p>
   </div>
 </section>
 
@@ -178,6 +178,7 @@
   <div class="foot-bar">
     <p><span class="dot" aria-hidden="true"></span>Newest version <b data-version>3.0.4</b></p>
     <p>Released <b data-released>6 December 2026</b></p>
+    <p data-needs-repo hidden><b data-stars></b> stars, <b data-forks></b> forks</p>
     <p data-needs-repo hidden>Code last changed <b data-pushed></b></p>
     <a href="#main">Back to top</a>
   </div>

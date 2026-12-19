@@ -180,3 +180,14 @@
   for (const b of $$("[data-run]")) b.addEventListener("click", () => type(b.dataset.run));
   run("glyph-cli ls");
 }
+
+// --------------------------------------------------- Figures for the code ---
+// code.json is counted from the repository on each deploy (update-release.py).
+fetch("code.json").then((r) => r.json()).then(({ lines, tests }) => {
+  const total = Object.values(lines).reduce((a, b) => a + b, 0);
+  for (const n of $$("[data-lines]")) {
+    const count = n.dataset.lines === "total" ? total : lines[n.dataset.lines];
+    if (count) n.textContent = count.toLocaleString("en");
+  }
+  if (tests) setText("[data-tests]", tests.toLocaleString("en"));
+}).catch(() => { /* the figures written in the page stay */ });

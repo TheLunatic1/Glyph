@@ -4,13 +4,16 @@ services:
     name: glyph-website
     runtime: static
     rootDir: website
-    # Refreshes the stored release list. If that fails, the site deploys with the old one.
+    # Counts the code and refreshes the stored release list. If that fails, the
+    # site deploys with the files in the repository.
     buildCommand: "python3 update-release.py || true"
     staticPublishPath: ./public
     buildFilter:
       paths:
         - website/public/**
         - website/update-release.py
+        # A new version deploys the site again.
+        - Cargo.toml
         - render.yaml
     headers:
       - path: /*
