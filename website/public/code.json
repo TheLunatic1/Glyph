@@ -2,13 +2,13 @@
  "lines": {
   "glyph-api": 5579,
   "glyph-cli": 5396,
-  "glyph-core": 24377,
+  "glyph-core": 24620,
   "glyph-desktop": 33419,
   "glyph-mcp": 3799,
   "glyph-terminal": 2873,
   "glyph-vnc": 2715
  },
- "tests": 393,
+ "tests": 396,
  "files": {
   "glyph-api": {
    "src/lib.rs": 3650,
@@ -40,7 +40,7 @@
    "src/telnet.rs": 325,
    "src/tunnels.rs": 404,
    "src/ui_prefs.rs": 342,
-   "src/updater.rs": 2076,
+   "src/updater.rs": 2319,
    "src/vault.rs": 4543,
    "src/zerotier.rs": 1983,
    "tests/glyph_share.rs": 398,

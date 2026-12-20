@@ -71,9 +71,10 @@ const usable = (list) => list.filter((r) => !r.draft && !r.prerelease
   && r.html_url.startsWith(`${REPO}/releases/`)
   && r.assets.length && r.assets.every((a) => a.browser_download_url.startsWith(`${REPO}/releases/download/`)));
 
-// A page asks GitHub when it opens, then every five minutes while it is being
-// looked at. GitHub allows 60 questions an hour per address; this uses 24.
-const FRESH = 300000;
+// A page asks GitHub when it opens, then every half hour while it is being
+// looked at. GitHub allows 60 questions an hour per address, shared with the app's
+// update check, so this uses only 4.
+const FRESH = 1800000;
 const api = async (path, trim) => {
   const key = `glyph:${path}`;
   let kept = null;

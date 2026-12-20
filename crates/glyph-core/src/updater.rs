@@ -141,12 +141,157 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
         == Ordering::Greater
 }
 
-/// Fetches the latest GitHub release for `repo_slug` from `https://api.github.com`.
+/// Fetches the latest GitHub release for `repo_slug` from `https://api.github.com`, or from the
+/// public download pages when the API does not answer.
 pub async fn fetch_latest_release(
     repo_slug: &str,
     preferred_suffix: Option<&str>,
 ) -> Result<ReleaseInfo> {
-    fetch_latest_release_from_base("https://api.github.com", repo_slug, preferred_suffix).await
+    fetch_latest_release_with_fallback(
+        "https://api.github.com",
+        "https://github.com",
+        repo_slug,
+        preferred_suffix,
+    )
+    .await
+}
+
+/// The API allows 60 requests an hour per IP address without a sign-in, shared by everyone
+/// behind that address. The download pages are not part of that limit. When both fail, the
+/// API's error is returned, because it says when the limit ends.
+async fn fetch_latest_release_with_fallback(
+    api_base: &str,
+    web_base: &str,
+    repo_slug: &str,
+    preferred_suffix: Option<&str>,
+) -> Result<ReleaseInfo> {
+    let api_error =
+        match fetch_latest_release_from_base(api_base, repo_slug, preferred_suffix).await {
+            Ok(release) => return Ok(release),
+            Err(e) => e,
+        };
+    match fetch_latest_release_from_pages(web_base, repo_slug, preferred_suffix).await {
+        Ok(release) => {
+            log::info!("GitHub API unavailable ({api_error}); used the release pages instead");
+            Ok(release)
+        }
+        Err(page_error) => {
+            log::warn!("The GitHub release pages failed too: {page_error}");
+            Err(api_error)
+        }
+    }
+}
+
+/// True for names GitHub release tags and Glyph's files use; anything else is not put in a URL.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+}
+
+/// Builds the release from pages outside the API: `releases/latest` redirects to the newest
+/// tag, and that release's `SHA256SUMS.txt` lists its files. Release notes, dates and file
+/// sizes are not available this way. Downloads are checked exactly as usual.
+async fn fetch_latest_release_from_pages(
+    web_base: &str,
+    repo_slug: &str,
+    preferred_suffix: Option<&str>,
+) -> Result<ReleaseInfo> {
+    ensure_rustls_ring_provider();
+    let repo_url = format!("{}/{repo_slug}", web_base.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .user_agent("Glyph-Desktop")
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let latest = client
+        .head(format!("{repo_url}/releases/latest"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let tag_name = latest
+        .url()
+        .path()
+        .split_once("/releases/tag/")
+        .map(|(_, tag)| tag.to_string())
+        .filter(|tag| is_plain_name(tag))
+        .ok_or_else(|| anyhow!("GitHub did not name a latest release for {repo_slug}"))?;
+
+    let files_url = format!("{repo_url}/releases/download/{tag_name}");
+    let checksums_url = format!("{files_url}/SHA256SUMS.txt");
+    let resp = client.get(&checksums_url).send().await?;
+    // A release without the file is still reported, with a link but nothing to download.
+    let has_checksums = resp.status() != reqwest::StatusCode::NOT_FOUND;
+    let assets: Vec<ReleaseAsset> = if has_checksums {
+        resp.error_for_status()?
+            .text()
+            .await?
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(1))
+            .map(|name| name.trim_start_matches('*'))
+            .filter(|name| is_plain_name(name))
+            .map(|name| ReleaseAsset {
+                name: name.to_string(),
+                download_url: format!("{files_url}/{name}"),
+                size: 0,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let html_url = format!("{repo_url}/releases/tag/{tag_name}");
+    let picked = pick_asset(&assets, preferred_suffix);
+    Ok(ReleaseInfo {
+        version: version_of(&tag_name),
+        asset_name: picked.as_ref().map(|a| a.name.clone()),
+        download_url: picked.map(|a| a.download_url),
+        asset_size: None,
+        published_at: None,
+        release_notes: format!("The release notes could not be loaded. Read them at {html_url}"),
+        checksums_url: has_checksums.then_some(checksums_url),
+        html_url,
+        tag_name,
+        assets,
+    })
+}
+
+fn version_of(tag_name: &str) -> String {
+    if tag_name.starts_with('v') {
+        tag_name.to_string()
+    } else {
+        format!("v{tag_name}")
+    }
+}
+
+fn pick_asset(assets: &[ReleaseAsset], preferred_suffix: Option<&str>) -> Option<ReleaseAsset> {
+    if let Some(suf) = preferred_suffix {
+        find_asset(assets, |n| n.ends_with(suf))
+    } else {
+        select_desktop_asset_from_slice(assets).map(|(a, _)| a)
+    }
+    .or_else(|| assets.first().cloned())
+}
+
+/// Explains an API refusal. GitHub answers 403 or 429 when the hourly limit is used up and
+/// gives the Unix time at which it ends.
+fn api_error_text(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> String {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && header("x-ratelimit-remaining") == Some("0"));
+    if !limited {
+        return format!("GitHub API returned HTTP {status}");
+    }
+    let when = header("x-ratelimit-reset")
+        .and_then(|v| v.parse::<i64>().ok())
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map(|t| format!("after {}", t.with_timezone(&chrono::Local).format("%H:%M")))
+        .unwrap_or_else(|| "in an hour".to_string());
+    format!(
+        "GitHub has had too many requests from your internet connection. Try again {when}, or download the new version from the release page."
+    )
 }
 
 /// Fetches the latest release JSON from a configurable GitHub-compatible API base URL.
@@ -169,15 +314,11 @@ pub async fn fetch_latest_release_from_base(
         .await
         .with_context(|| format!("Failed to reach GitHub releases at {url}"))?;
     if !resp.status().is_success() {
-        return Err(anyhow!("GitHub API returned HTTP {}", resp.status()));
+        return Err(anyhow!(api_error_text(resp.status(), resp.headers())));
     }
     let json: Value = resp.json().await?;
     let tag_name = json["tag_name"].as_str().unwrap_or("v0.0.0").to_string();
-    let version = if tag_name.starts_with('v') {
-        tag_name.clone()
-    } else {
-        format!("v{tag_name}")
-    };
+    let version = version_of(&tag_name);
     let html_url = json["html_url"]
         .as_str()
         .map(str::to_string)
@@ -209,17 +350,7 @@ pub async fn fetch_latest_release_from_base(
         .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
         .map(|a| a.download_url.clone());
 
-    let picked = if let Some(suf) = preferred_suffix {
-        assets
-            .iter()
-            .find(|a| a.name.ends_with(suf))
-            .or_else(|| assets.first())
-            .cloned()
-    } else {
-        select_desktop_asset_from_slice(&assets)
-            .map(|(a, _)| a)
-            .or_else(|| assets.first().cloned())
-    };
+    let picked = pick_asset(&assets, preferred_suffix);
 
     Ok(ReleaseInfo {
         tag_name,
@@ -1672,6 +1803,118 @@ mod tests {
             }
         });
         base_url
+    }
+
+    /// Stands in for both GitHub hosts. The API refuses every request. The pages offer
+    /// v3.0.0 unless `pages_work` is false, with a checksum file if `sums` is given.
+    async fn spawn_limited_github(pages_work: bool, sums: Option<String>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                let files = "/TheLunatic1/Glyph/releases/download/v3.0.0/";
+                let (head, body) = if path.starts_with("/repos/") {
+                    let limit = "403 Forbidden\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: 1797759453";
+                    (limit, String::new())
+                } else if !pages_work {
+                    ("503 Service Unavailable", String::new())
+                } else if path.ends_with("/releases/latest") {
+                    let to = "302 Found\r\nLocation: /TheLunatic1/Glyph/releases/tag/v3.0.0";
+                    (to, String::new())
+                } else if path.ends_with("/releases/tag/v3.0.0") {
+                    ("200 OK", String::new())
+                } else if let Some(name) = path.strip_prefix(files) {
+                    match (&sums, name) {
+                        (Some(s), "SHA256SUMS.txt") => ("200 OK", s.clone()),
+                        (Some(_), _) => ("200 OK", "the update".to_string()),
+                        (None, _) => ("404 Not Found", String::new()),
+                    }
+                } else {
+                    ("404 Not Found", String::new())
+                };
+                let reply = format!(
+                    "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn a_used_up_api_limit_falls_back_to_the_release_pages() {
+        let good = bytes_to_hex(Sha256::digest(b"the update").as_slice());
+        let sums = |hash: &str| {
+            [
+                "Glyph-Setup-3.0.0.exe",
+                "Glyph-v3.0.0-windows-x64.exe",
+                "*Glyph-v3.0.0-windows-x64.zip",
+                "Glyph-v3.0.0-macos-universal.dmg",
+                "Glyph-v3.0.0-macos-universal.zip",
+                "Glyph-v3.0.0-linux-x64.AppImage",
+                "Glyph-v3.0.0-linux-x64.tar.gz",
+                "../../evil",
+            ]
+            .map(|name| format!("{hash}  {name}"))
+            .join("\n")
+        };
+        let base = spawn_limited_github(true, Some(sums(&good))).await;
+        let rel = fetch_latest_release_with_fallback(&base, &base, "TheLunatic1/Glyph", None)
+            .await
+            .unwrap();
+        assert_eq!((&*rel.tag_name, &*rel.version), ("v3.0.0", "v3.0.0"));
+        assert_eq!(rel.assets.len(), 7, "a path is not a file name");
+        assert!(rel.assets.iter().any(|a| a.name.ends_with("x64.zip")));
+        assert!(rel.release_notes.contains("/releases/tag/v3.0.0"));
+
+        let tmp = std::env::temp_dir().join(format!("glyph-upd-pages-{}", uuid::Uuid::new_v4()));
+        let done = download_update_asset(&rel, &tmp, CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&done.file_path).unwrap(), b"the update");
+        assert!(done.sha256_verified);
+
+        // The checksum still decides.
+        let base = spawn_limited_github(true, Some(sums(&"f".repeat(64)))).await;
+        let rel = fetch_latest_release_with_fallback(&base, &base, "TheLunatic1/Glyph", None)
+            .await
+            .unwrap();
+        let err = download_update_asset(&rel, &tmp, CancellationToken::new(), |_| {})
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("SHA-256 verification failed"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn release_pages_without_checksums_offer_nothing_to_download() {
+        let base = spawn_limited_github(true, None).await;
+        let rel =
+            fetch_latest_release_with_fallback(&base, &base, "TheLunatic1/Glyph", Some(".apk"))
+                .await
+                .unwrap();
+        assert_eq!(rel.version, "v3.0.0");
+        assert!(rel.assets.is_empty() && rel.download_url.is_none());
+        assert!(rel.checksums_url.is_none());
+    }
+
+    #[tokio::test]
+    async fn when_both_ways_fail_the_message_says_when_to_try_again() {
+        let base = spawn_limited_github(false, None).await;
+        let err = fetch_latest_release_with_fallback(&base, &base, "TheLunatic1/Glyph", None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("too many requests"), "{err}");
+        assert!(err.contains("Try again after "), "{err}");
+
+        let plain = api_error_text(reqwest::StatusCode::FORBIDDEN, &Default::default());
+        assert_eq!(plain, "GitHub API returned HTTP 403 Forbidden");
     }
 
     #[tokio::test]

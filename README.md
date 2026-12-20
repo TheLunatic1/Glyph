@@ -138,7 +138,7 @@ glyph-cli uninstall --all              # Uninstall binaries (keeps Vault unless 
 
 ### Updates
 
-The desktop app checks GitHub Releases for a newer version a few seconds after it starts (you can turn this off in **Settings → Interface & Mode**) and on demand in **Settings → Updates**; it shows the release notes and download progress and offers **Restart & Install**. `glyph-cli update` does the same from the terminal. Existing **Glyph v2.7.6 (Electron)** users receive an upgrade prompt via `latest.yml` / `latest-mac.yml` / `latest-linux.yml`.
+The desktop app checks GitHub Releases for a newer version a few seconds after it starts (you can turn this off in **Settings → Interface & Mode**) and on demand in **Settings → Updates**; it shows the release notes and download progress and offers **Restart & Install**. `glyph-cli update` does the same from the terminal. GitHub's API allows 60 requests an hour per internet connection; when it does not answer, Glyph reads the newest version and its files from the release pages on `github.com` instead, without the release notes. Existing **Glyph v2.7.6 (Electron)** users receive an upgrade prompt via `latest.yml` / `latest-mac.yml` / `latest-linux.yml`.
 
 What the update check does and does not prove:
 - The downloaded file's SHA-256 is compared with the `SHA256SUMS.txt` published in the **same** GitHub release, once after the download and again just before the installer or new binary is run. If the release has no `SHA256SUMS.txt`, the file is not listed in it, or the hash does not match, **the update is not installed**.
@@ -252,8 +252,8 @@ Apart from the connections you start yourself (SSH, SFTP, tunnels, VNC, ZeroTier
 
 | Request | When | Sent | How to turn it off |
 |---|---|---|---|
-| `GET https://api.github.com/repos/TheLunatic1/Glyph/releases/latest` | A few seconds after the desktop GUI starts | Your IP address and a Glyph user-agent, to GitHub | Untick **Check GitHub for a new Glyph version when the app starts** in **Settings → Interface & Mode**, or start Glyph with the environment variable `GLYPH_DISABLE_AUTO_UPDATE=1` |
-| The same release check | When the terminal TUI (`glyph-cli` with no arguments) starts | Same as above | No switch yet; block `api.github.com` for the process, or use the non-interactive `glyph-cli <command>` forms, which do not check |
+| `GET https://api.github.com/repos/TheLunatic1/Glyph/releases/latest` | A few seconds after the desktop GUI starts | Your IP address and a Glyph user-agent, to GitHub. If the API does not answer, the same goes to the release pages on `github.com` | Untick **Check GitHub for a new Glyph version when the app starts** in **Settings → Interface & Mode**, or start Glyph with the environment variable `GLYPH_DISABLE_AUTO_UPDATE=1` |
+| The same release check | When the terminal TUI (`glyph-cli` with no arguments) starts | Same as above | No switch yet; block `api.github.com` and `github.com` for the process, or use the non-interactive `glyph-cli <command>` forms, which do not check |
 | `GET https://cdn.jsdelivr.net/gh/devicons/devicon/icons/<os>/<os>-original.svg` (or `-plain.svg`) | When a saved server's detected OS has no built-in icon and the icon is not cached yet | Your IP address and the OS name (for example `rockylinux`), to the jsDelivr CDN | Untick **Download operating system icons** in **Settings → Interface & Mode**. Icons are cached on disk, so each is requested once |
 
 The two desktop settings are stored in `desktop_prefs.json` in Glyph's data folder. Opening the **Glyph Mobile** dialog also queries the GitHub Releases API for the mobile app's latest APK.

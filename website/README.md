@@ -24,7 +24,7 @@ Then open <http://localhost:8080>.
 
 | On the page | Where it comes from | When |
 |---|---|---|
-| Version, release date, download links, sizes, checksums, release notes | GitHub's release list | When a page opens, then every 5 minutes while it is in view |
+| Version, release date, download links, sizes, checksums, release notes | GitHub's release list | When a page opens, then every 30 minutes while it is in view |
 | Stars, forks, downloads, last code change | GitHub | The same |
 | Which Linux systems get the desktop app | The "Linux:" line `release.yml` adds to each release's text | The same |
 | Lines of code, the tile for each source file and number of tests | `code.json`, counted from `crates/` | On each deploy |
