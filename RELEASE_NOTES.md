@@ -1,4 +1,4 @@
-## Unreleased
+## v3.0.6 — Update Checks That Work Past GitHub's Hourly Limit
 
 ### Fixes
 - **Checking for updates works when GitHub's hourly limit is used up.** GitHub allows 60 API requests an hour per internet connection, shared by everyone on it, and then answers "403 Forbidden". The desktop app and `glyph-cli` now read the newest version and its files from GitHub's release pages in that case. The download is checked against `SHA256SUMS.txt` as before; the release notes are replaced by a link. If the pages do not answer either, the message says when to try again.
