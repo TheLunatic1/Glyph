@@ -514,6 +514,7 @@ impl GlyphApp {
                 self.on_vnc_event(wid, vev);
                 Task::none()
             }
+            BusEvent::VncSetup(wid, msg) => self.handle_vnc_msg(wid, msg),
             BusEvent::OsIconFetched(slug, bytes) => {
                 os_logo::register_fetched_svg(&slug, bytes);
                 Task::none()

@@ -227,6 +227,8 @@ pub enum BusEvent {
     ComposeDone(window::Id, Result<String, String>),
     VncConnected(window::Id, Result<VncClientHandle, String>),
     VncEvent(window::Id, VncEvent),
+    /// A result of the Start VNC flow, handled like the page's own messages.
+    VncSetup(window::Id, VncPageMsg),
     OsIconFetched(String, Vec<u8>),
     /// Carries the id of the download it belongs to (see `update_cancel`).
     UpdateDownloadProgress(u64, UpdateDownloadProgress),
@@ -378,6 +380,7 @@ impl fmt::Debug for BusEvent {
             Self::ComposeDone(wid, _) => f.debug_tuple("ComposeDone").field(wid).finish(),
             Self::VncConnected(wid, _) => f.debug_tuple("VncConnected").field(wid).finish(),
             Self::VncEvent(wid, _) => f.debug_tuple("VncEvent").field(wid).finish(),
+            Self::VncSetup(wid, _) => f.debug_tuple("VncSetup").field(wid).finish(),
             Self::OsIconFetched(slug, bytes) => f
                 .debug_tuple("OsIconFetched")
                 .field(slug)

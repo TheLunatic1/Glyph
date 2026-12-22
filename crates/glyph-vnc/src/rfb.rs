@@ -1,6 +1,6 @@
 use crate::keysym::{KEYSYM_ALT_L, KEYSYM_CTRL_L, KEYSYM_DELETE};
 use anyhow::{anyhow, bail, Context, Result};
-use cipher::{BlockEncrypt, KeyInit};
+use cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use des::Des;
 use flate2::{Decompress, FlushDecompress, Status};
 use iced::widget::image;
@@ -224,6 +224,33 @@ pub fn vnc_encrypt_challenge_bytes(password: &[u8], challenge: &[u8; 16]) -> [u8
     cipher.encrypt_block((&mut out[0..8]).into());
     cipher.encrypt_block((&mut out[8..16]).into());
     out
+}
+
+/// The fixed key `vncpasswd` uses to hide the password in its file.
+const PASSWD_FILE_KEY: [u8; 8] = [23, 82, 107, 6, 35, 78, 88, 7];
+
+fn passwd_file_cipher() -> Des {
+    let key = PASSWD_FILE_KEY.map(u8::reverse_bits);
+    Des::new_from_slice(&key).expect("8-byte DES key")
+}
+
+/// The 8-byte password file `vncpasswd -f` writes, which VNC servers read with
+/// `-rfbauth`. Only the first eight bytes of the password count.
+pub fn vnc_password_file(password: &[u8]) -> [u8; 8] {
+    let mut block = [0u8; 8];
+    for (i, b) in password.iter().take(8).enumerate() {
+        block[i] = *b;
+    }
+    passwd_file_cipher().encrypt_block((&mut block).into());
+    block
+}
+
+/// The password in a [`vnc_password_file`], with trailing zero bytes removed.
+pub fn vnc_password_from_file(file: &[u8; 8]) -> Vec<u8> {
+    let mut block = *file;
+    passwd_file_cipher().decrypt_block((&mut block).into());
+    let len = block.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    block[..len].to_vec()
 }
 
 /// Checks a framebuffer size announced by the server before anything is allocated for it.
@@ -1160,6 +1187,24 @@ mod tests {
             vnc_encrypt_challenge("", &challenge),
             hex16("74f4ae777aa431e89ca4757b2414f4d7")
         );
+    }
+
+    #[test]
+    fn vnc_password_files_match_vncpasswd() {
+        // `printf password | vncpasswd -f | xxd -p`
+        let file = vnc_password_file(b"password");
+        assert_eq!(file, hex8("dbd83cfd727a1458"));
+        assert_eq!(vnc_password_from_file(&file), b"password");
+        assert_eq!(vnc_password_from_file(&vnc_password_file(b"ab")), b"ab");
+        assert_eq!(vnc_password_file(b"password-and-more"), file);
+    }
+
+    fn hex8(s: &str) -> [u8; 8] {
+        let mut out = [0u8; 8];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        out
     }
 
     #[test]

@@ -51,6 +51,7 @@ Glyph/
     │       ├── importers.rs  # OpenSSH config (Include, Match, ProxyJump), PuTTY .reg (UTF-16), CSV importers & SSH config exporter
     │       ├── cloud_import.rs # DigitalOcean, Hetzner, Tailscale host importers (paged)
     │       ├── sync.rs       # Encrypted vault snapshot sync to a folder or WebDAV (https only unless opted in)
+    │       ├── vnc_setup.rs  # Start VNC: Linux server probe, install/update plan (apt, dnf, pacman, zypper), x11vnc/Xvnc start and stop scripts
     │       ├── agent_access.rs # Agent access settings (off / read-only / full, host-key and tunnel opt-ins) in ~/.glyph/agent_access.json
     │       ├── zerotier.rs   # libloading FFI bindings to libzt, embedded-library loader (hash-checked), socket bridge
     │       ├── mcp_config.rs # MCP client config detector/writer (JSONC-aware, backup, refuses unparseable files)

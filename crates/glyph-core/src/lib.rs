@@ -16,4 +16,5 @@ pub mod tunnels;
 pub mod ui_prefs;
 pub mod updater;
 pub mod vault;
+pub mod vnc_setup;
 pub mod zerotier;

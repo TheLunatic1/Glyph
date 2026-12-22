@@ -238,10 +238,18 @@ impl GlyphApp {
             }
             let name = display_server_name(&srv.server);
             let sid = srv.server.id;
+            let vnc_started = srv.vnc.started.clone();
             let sess = srv.session;
             let api_sessions = Arc::clone(&self.api_sessions);
             tokio::spawn(async move {
                 api_sessions.lock().await.remove(&sid);
+                // A VNC server Glyph started for this window goes with it. If this
+                // does not get through, the server stops itself (no viewer for
+                // 10 minutes).
+                if let Some(started) = vnc_started {
+                    let _ =
+                        glyph_core::vnc_setup::stop(&sess, &started.dir, started.use_sudo).await;
+                }
                 sess.disconnect().await;
             });
             self.rebuild_palette();
