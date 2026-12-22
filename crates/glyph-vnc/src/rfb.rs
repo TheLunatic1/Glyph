@@ -27,6 +27,74 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_CUT_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_DESKTOP_NAME_BYTES: usize = 64 * 1024;
 
+/// Largest strip of a frame, in bytes. The wgpu renderer uploads an image under 2 MiB
+/// before drawing it, but a bigger one in the background, drawing nothing until it has
+/// arrived: a whole screen in one image made the viewer flash blank at every update.
+const MAX_STRIP_BYTES: usize = 1024 * 1024;
+
+/// A band of full-width rows of the remote screen.
+#[derive(Clone)]
+pub struct FrameStrip {
+    /// First row of the band.
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    /// Kept from frame to frame while the band does not change, so the renderer
+    /// uploads only the bands that did.
+    handle: image::Handle,
+}
+
+impl FrameStrip {
+    /// Image handle for drawing this band. Cloning it does not copy the pixels.
+    pub fn image_handle(&self) -> image::Handle {
+        self.handle.clone()
+    }
+
+    fn pixels(&self) -> &[u8] {
+        match &self.handle {
+            image::Handle::Rgba { pixels, .. } => pixels,
+            _ => &[],
+        }
+    }
+}
+
+/// Cuts `fb` into strips under [`MAX_STRIP_BYTES`], reusing the handle of every strip
+/// of `previous` whose pixels are unchanged.
+fn split_into_strips(
+    fb: &[u8],
+    width: u16,
+    height: u16,
+    previous: &[FrameStrip],
+) -> Vec<FrameStrip> {
+    let row_bytes = width as usize * 4;
+    if row_bytes == 0 || height == 0 {
+        return Vec::new();
+    }
+    let rows = (MAX_STRIP_BYTES / row_bytes).clamp(1, height as usize) as u16;
+    let mut strips = Vec::with_capacity((height as usize).div_ceil(rows as usize));
+    let mut y = 0u16;
+    while y < height {
+        let h = rows.min(height - y);
+        let start = y as usize * row_bytes;
+        let bytes = &fb[start..start + h as usize * row_bytes];
+        let unchanged = previous
+            .get(strips.len())
+            .filter(|p| p.y == y && p.width == width && p.height == h && p.pixels() == bytes);
+        let handle = match unchanged {
+            Some(p) => p.handle.clone(),
+            None => image::Handle::from_rgba(width as u32, h as u32, bytes.to_vec()),
+        };
+        strips.push(FrameStrip {
+            y,
+            width,
+            height: h,
+            handle,
+        });
+        y += h;
+    }
+    strips
+}
+
 /// A complete copy of the remote screen after one server update.
 ///
 /// The client asks the server for the next update only after [`VncFrame::mark_presented`]
@@ -34,9 +102,7 @@ const MAX_DESKTOP_NAME_BYTES: usize = 64 * 1024;
 pub struct VncFrame {
     pub width: u16,
     pub height: u16,
-    /// Created once per frame, so the renderer uploads the pixels once however many times
-    /// the view is rebuilt.
-    handle: image::Handle,
+    strips: Vec<FrameStrip>,
     presented: AtomicBool,
     gate: Arc<FrameGate>,
     cmd_tx: mpsc::UnboundedSender<VncCmd>,
@@ -44,16 +110,16 @@ pub struct VncFrame {
 
 impl VncFrame {
     /// RGBA pixels, `width * height * 4` bytes.
-    pub fn rgba(&self) -> &[u8] {
-        match &self.handle {
-            image::Handle::Rgba { pixels, .. } => pixels,
-            _ => &[],
-        }
+    pub fn rgba(&self) -> Vec<u8> {
+        self.strips
+            .iter()
+            .flat_map(|s| s.pixels().iter().copied())
+            .collect()
     }
 
-    /// Image handle for drawing this frame. Cloning it does not copy the pixels.
-    pub fn image_handle(&self) -> image::Handle {
-        self.handle.clone()
+    /// The screen as bands from top to bottom, for drawing.
+    pub fn strips(&self) -> &[FrameStrip] {
+        &self.strips
     }
 
     /// Tells the client that the UI has taken this frame. Call it once for every
@@ -564,6 +630,7 @@ where
     let mut reader = FrameReader {
         rd: BufReader::with_capacity(64 * 1024, rd),
         fb: opaque_black_fb(width, height),
+        strips: Vec::new(),
         width,
         height,
         zlib: Decompress::new(true),
@@ -585,6 +652,8 @@ where
 struct FrameReader<R> {
     rd: R,
     fb: Vec<u8>,
+    /// The strips of the last frame sent to the UI.
+    strips: Vec<FrameStrip>,
     width: u16,
     height: u16,
     /// The Zlib encoding uses one deflate stream for the whole connection. It must never
@@ -763,12 +832,11 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
             state.in_flight = true;
             state.dirty = false;
         }
-        let handle =
-            image::Handle::from_rgba(self.width as u32, self.height as u32, self.fb.clone());
+        self.strips = split_into_strips(&self.fb, self.width, self.height, &self.strips);
         let _ = self.event_tx.send(VncEvent::Frame(Arc::new(VncFrame {
             width: self.width,
             height: self.height,
-            handle,
+            strips: self.strips.clone(),
             presented: AtomicBool::new(false),
             gate: Arc::clone(&self.gate),
             cmd_tx: self.cmd_tx.clone(),
@@ -1151,6 +1219,47 @@ fn copy_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_are_cut_into_small_strips_and_unchanged_ones_are_reused() {
+        let (w, h) = (1366u16, 768u16);
+        let mut fb = opaque_black_fb(w, h);
+        let first = split_into_strips(&fb, w, h, &[]);
+        assert!(first.len() > 1);
+        assert_eq!(first[0].y, 0);
+        let mut next_y = 0;
+        for s in &first {
+            assert_eq!(s.y, next_y);
+            assert_eq!(s.width, w);
+            // Small enough for the renderer to upload before drawing.
+            assert!(s.pixels().len() <= MAX_STRIP_BYTES);
+            next_y += s.height;
+        }
+        assert_eq!(next_y, h);
+        let whole: Vec<u8> = first.iter().flat_map(|s| s.pixels().to_vec()).collect();
+        assert_eq!(whole, fb);
+
+        // A change in the last row gives that strip a new image; the others keep theirs.
+        let last = fb.len() - 4;
+        fb[last] = 200;
+        let second = split_into_strips(&fb, w, h, &first);
+        let n = second.len();
+        for i in 0..n - 1 {
+            assert_eq!(second[i].handle.id(), first[i].handle.id());
+        }
+        assert_ne!(second[n - 1].handle.id(), first[n - 1].handle.id());
+        assert_eq!(
+            second[n - 1].pixels()[second[n - 1].pixels().len() - 4],
+            200
+        );
+
+        // A resized desktop reuses nothing.
+        let small = opaque_black_fb(8, 8);
+        let resized = split_into_strips(&small, 8, 8, &second);
+        assert_eq!(resized.len(), 1);
+        assert_ne!(resized[0].handle.id(), second[0].handle.id());
+        assert!(split_into_strips(&[], 0, 0, &[]).is_empty());
+    }
 
     fn hex16(s: &str) -> [u8; 16] {
         let mut out = [0u8; 16];

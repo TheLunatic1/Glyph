@@ -1,10 +1,10 @@
 use crate::keysym::iced_key_to_keysym;
-use crate::rfb::VncFrame;
+use crate::rfb::{FrameStrip, VncFrame};
 use iced::keyboard;
 use iced::mouse;
+use iced::widget::canvas;
 use iced::widget::canvas::{Action, Event, Frame, Geometry, Program};
-use iced::widget::{canvas, image, stack};
-use iced::{ContentFit, Element, Length, Rectangle, Renderer, Theme};
+use iced::{Element, Length, Rectangle, Renderer, Theme};
 
 /// Largest number of wheel clicks sent for one wheel event.
 const MAX_WHEEL_STEPS: f32 = 10.0;
@@ -32,68 +32,38 @@ pub enum VncUiEvent {
     Focused,
 }
 
+/// The remote screen, drawn band by band (see [`crate::FrameStrip`]), and the input it
+/// receives.
 pub fn vnc_viewport<'a>(
     frame: &'a VncFrame,
     fit_to_window: bool,
     focused: bool,
 ) -> Element<'a, VncUiEvent> {
-    // The handle is created once per frame, so rebuilding the view neither copies the
-    // pixels nor makes the renderer upload them again.
-    let handle = frame.image_handle();
-
-    let img_widget: Element<'a, VncUiEvent> = if fit_to_window {
-        image(handle)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .content_fit(ContentFit::Contain)
-            .into()
+    let (width, height) = if fit_to_window {
+        (Length::Fill, Length::Fill)
     } else {
-        image(handle)
-            .width(Length::Fixed(frame.width as f32))
-            .height(Length::Fixed(frame.height as f32))
-            .content_fit(ContentFit::Fill)
-            .into()
+        (
+            Length::Fixed(frame.width as f32),
+            Length::Fixed(frame.height as f32),
+        )
     };
-
-    let overlay: Element<'a, VncUiEvent> = if fit_to_window {
-        canvas(VncInputOverlay {
-            frame_w: frame.width,
-            frame_h: frame.height,
-            fit_to_window: true,
-            focused,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-    } else {
-        canvas(VncInputOverlay {
-            frame_w: frame.width,
-            frame_h: frame.height,
-            fit_to_window: false,
-            focused,
-        })
-        .width(Length::Fixed(frame.width as f32))
-        .height(Length::Fixed(frame.height as f32))
-        .into()
-    };
-
-    stack![img_widget, overlay]
-        .width(if fit_to_window {
-            Length::Fill
-        } else {
-            Length::Fixed(frame.width as f32)
-        })
-        .height(if fit_to_window {
-            Length::Fill
-        } else {
-            Length::Fixed(frame.height as f32)
-        })
-        .into()
+    canvas(VncInputOverlay {
+        frame_w: frame.width,
+        frame_h: frame.height,
+        strips: frame.strips().to_vec(),
+        fit_to_window,
+        focused,
+    })
+    .width(width)
+    .height(height)
+    .into()
 }
 
 struct VncInputOverlay {
     frame_w: u16,
     frame_h: u16,
+    /// Cloning a strip does not copy its pixels.
+    strips: Vec<FrameStrip>,
     fit_to_window: bool,
     focused: bool,
 }
@@ -131,26 +101,32 @@ fn wheel_clicks(delta: &mouse::ScrollDelta) -> Option<(u8, u8)> {
 }
 
 impl VncInputOverlay {
+    /// Scale and top-left offset of the remote screen inside `bounds`: fitted and
+    /// centred, or at its own size in the corner.
+    fn placement(&self, bounds: Rectangle) -> (f32, f32, f32) {
+        let fw = self.frame_w.max(1) as f32;
+        let fh = self.frame_h.max(1) as f32;
+        if self.fit_to_window && bounds.width > 0.0 && bounds.height > 0.0 {
+            let scale = (bounds.width / fw).min(bounds.height / fh);
+            let off_x = (bounds.width - fw * scale) * 0.5;
+            let off_y = (bounds.height - fh * scale) * 0.5;
+            (scale, off_x, off_y)
+        } else {
+            (1.0, 0.0, 0.0)
+        }
+    }
+
     fn map_cursor(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<(u16, u16)> {
         let pos = cursor.position_in(bounds)?;
         let fw = self.frame_w.max(1) as f32;
         let fh = self.frame_h.max(1) as f32;
 
-        let (rx, ry) = if self.fit_to_window && bounds.width > 0.0 && bounds.height > 0.0 {
-            let scale = (bounds.width / fw).min(bounds.height / fh);
-            let draw_w = fw * scale;
-            let draw_h = fh * scale;
-            let off_x = (bounds.width - draw_w) * 0.5;
-            let off_y = (bounds.height - draw_h) * 0.5;
-            let local_x = (pos.x - off_x) / scale;
-            let local_y = (pos.y - off_y) / scale;
-            if local_x < 0.0 || local_y < 0.0 || local_x > fw || local_y > fh {
-                return None;
-            }
-            (local_x, local_y)
-        } else {
-            (pos.x, pos.y)
-        };
+        let (scale, off_x, off_y) = self.placement(bounds);
+        let rx = (pos.x - off_x) / scale;
+        let ry = (pos.y - off_y) / scale;
+        if rx < 0.0 || ry < 0.0 || rx > fw || ry > fh {
+            return None;
+        }
 
         let x = rx
             .round()
@@ -173,7 +149,23 @@ impl Program<VncUiEvent> for VncInputOverlay {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let frame = Frame::new(_renderer, bounds.size());
+        let mut frame = Frame::new(_renderer, bounds.size());
+        let (scale, off_x, off_y) = self.placement(bounds);
+        for strip in &self.strips {
+            // Both edges come from the same formula, so neighbouring bands meet
+            // without a gap or an overlap at any scale.
+            let top = off_y + strip.y as f32 * scale;
+            let bottom = off_y + (strip.y + strip.height) as f32 * scale;
+            frame.draw_image(
+                Rectangle {
+                    x: off_x,
+                    y: top,
+                    width: strip.width as f32 * scale,
+                    height: bottom - top,
+                },
+                canvas::Image::new(strip.image_handle()),
+            );
+        }
         vec![frame.into_geometry()]
     }
 

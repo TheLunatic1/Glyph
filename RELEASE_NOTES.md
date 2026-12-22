@@ -1,3 +1,8 @@
+## Unreleased
+
+### Fixes
+- **The remote screen no longer flashes while you use it.** Each screen update, including every mouse movement, was shown as one large image that the renderer uploads in the background, drawing nothing until it arrives. The screen is now drawn in bands small enough to be uploaded before drawing, and bands that did not change are not uploaded again.
+
 ## v3.0.7 — Start VNC: One-Click Remote Desktop on Linux Servers
 
 ### New
