@@ -1,3 +1,12 @@
+## v3.0.9 — Install on Linux with apt, dnf, zypper or pacman
+
+### New
+- **Glyph as a Linux package.** Add Glyph's package repository once with `curl -fsSL https://glyph.nratlabs.com/linux | sudo sh`, then install with `sudo apt install glyph-ssh`, `sudo dnf install glyph-ssh`, `sudo zypper install glyph-ssh` or `sudo pacman -Syu glyph-ssh`. Glyph then updates together with the rest of the system. The package brings the system libraries the desktop app needs, including `libxkbcommon-x11`, without which it does not start on X11. The package lists are signed. For x86_64; installing, starting and updating was tested in containers of Ubuntu 22.04 and 24.04, Debian 12, Fedora, openSUSE Tumbleweed and Arch Linux.
+- **The `.deb`, `.rpm` and pacman packages are part of each release** as single files too.
+
+### Changes
+- **A packaged copy leaves updating to the package manager.** The desktop app and `glyph-cli update` show the command to run instead of replacing files the system manages. All other downloads update as before.
+
 ## v3.0.8 — A Steady VNC Screen
 
 ### Fixes

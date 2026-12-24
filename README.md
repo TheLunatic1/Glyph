@@ -6,7 +6,7 @@
 
 **SSH client, server telemetry dashboard, dual-pane SFTP manager, Docker/Podman console, VNC-over-SSH viewer, and 36-tool MCP host for AI agents — a desktop application written in Rust.**
 
-*Made by [TheLunatic1 (Salman Toha)](https://github.com/TheLunatic1)* · **v3.0.8** · Apache-2.0
+*Made by [TheLunatic1 (Salman Toha)](https://github.com/TheLunatic1)* · **v3.0.9** · Apache-2.0
 
 <p>
   <a href="https://github.com/TheLunatic1/Glyph/releases"><img src="https://img.shields.io/github/v/release/TheLunatic1/Glyph?style=flat-square&color=6366f1" alt="Latest Release" /></a>
@@ -86,7 +86,7 @@ Prebuilt installers and binaries for **Windows**, **macOS (Apple Silicon + Intel
 |---|---|
 | **Windows (x64)** | `Glyph-Setup-<version>.exe` *(Desktop GUI + Terminal CLI/TUI + MCP installer)*, `Glyph-v<version>-windows-x64.exe` *(standalone Desktop GUI)*, `Glyph-v<version>-windows-x64-cli.exe` *(standalone Terminal CLI/TUI)*, `Glyph-v<version>-windows-x64.zip` *(contains `Glyph.exe`, `glyph-cli.exe`, `glyph-mcp.exe`)* |
 | **macOS (Universal)** | `Glyph-v<version>-macos-universal.dmg`, `Glyph-v<version>-macos-universal.zip` *(contains `Glyph.app` with `Glyph` GUI, `glyph-cli` & `glyph-mcp`)*, `Glyph-v<version>-macos-universal-cli.tar.gz` |
-| **Linux (x64)** | `Glyph-v<version>-linux-x64.AppImage`, `Glyph-v<version>-linux-x64.tar.gz` *(contains `glyph-desktop`, `glyph-mcp`, `glyph-cli`)*, `Glyph-v<version>-linux-x64-cli.tar.gz` *(headless terminal CLI & TUI)* |
+| **Linux (x64)** | `Glyph-v<version>-linux-x64.AppImage`, `Glyph-v<version>-linux-x64.tar.gz` *(contains `glyph-desktop`, `glyph-mcp`, `glyph-cli`)*, `Glyph-v<version>-linux-x64-cli.tar.gz` *(headless terminal CLI & TUI)*, and the package `glyph-ssh` as `.deb`, `.rpm` and pacman package |
 
 These are the only platforms with release builds: Windows x64, macOS (universal Apple Silicon + Intel), and Linux x64. Every release also has a `SHA256SUMS.txt` listing the SHA-256 of each file.
 
@@ -95,6 +95,25 @@ These are the only platforms with release builds: Windows x64, macOS (universal 
 Release binaries are **not code-signed**: there is no Authenticode signature on Windows, and the macOS app is ad-hoc signed without Apple notarization (see below).
 
 The Windows installer does not stop other programs. If Glyph is running during an interactive install, it tells you what will be disconnected and lets you cancel; a `glyph-cli` or `glyph-mcp` that is in use keeps running and the new copy is used the next time it starts.
+
+### Linux: Install with apt, dnf, zypper or pacman
+
+From version 3.0.9, add Glyph's package repository once:
+
+```bash
+curl -fsSL https://glyph.nratlabs.com/linux | sudo sh
+```
+
+Then install Glyph like any other package. It updates together with the rest of the system:
+
+```bash
+sudo apt install glyph-ssh       # Ubuntu, Debian, Linux Mint
+sudo dnf install glyph-ssh       # Fedora
+sudo zypper install glyph-ssh    # openSUSE
+sudo pacman -Syu glyph-ssh       # Arch, Manjaro
+```
+
+The package is called `glyph-ssh` because other programs already use the name `glyph`. It holds the desktop app, `glyph-cli` and `glyph-mcp`, for x86_64. The [setup script](website/public/linux) installs no program: it adds the repository and the key that signs its package lists. To undo it, run `curl -fsSL https://glyph.nratlabs.com/linux | sudo sh -s -- --remove`. A copy installed this way does not replace its own files; Glyph shows the package manager's command when there is a new version. How it is built is in [`packaging/linux`](packaging/linux/README.md).
 
 ### Desktop GUI + Terminal CLI / TUI — Your Choice
 
