@@ -1,0 +1,29 @@
+# Maintainer: TheLunatic1 (Salman Toha) <https://github.com/TheLunatic1>
+
+pkgname=glyph-ssh-bin
+pkgver=3.0.8
+pkgrel=1
+pkgdesc="SSH client with SFTP, server telemetry, Docker/Podman, VNC over SSH and an MCP server (prebuilt)"
+arch=('x86_64')
+url="https://glyph.nratlabs.com/"
+license=('Apache-2.0')
+# Only glibc and gcc-libs are linked; the rest is loaded at run time.
+depends=('glibc' 'gcc-libs' 'dbus' 'libxkbcommon' 'libxkbcommon-x11' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland')
+optdepends=('vulkan-icd-loader: drawing on the graphics card (Glyph falls back to drawing in software)'
+            'xdg-desktop-portal: file open and save dialogs'
+            'gnome-keyring: keep the vault key in the system keychain (or kwallet, KeePassXC)')
+provides=('glyph-ssh')
+conflicts=('glyph-ssh')
+options=('!debug')
+source=("Glyph-v${pkgver}-linux-x64.tar.gz::https://github.com/TheLunatic1/Glyph/releases/download/v${pkgver}/Glyph-v${pkgver}-linux-x64.tar.gz"
+        "glyph-ssh.desktop")
+sha256sums=('c0aa5f51c3df65b2f763e5a45fa2611a4c9e5573238682f88c38075e6d78da83'
+            '9981202f05b2cc62e432ede2a3048b912dbdc4ea53971a9deba4f05ad91cf5db')
+
+package() {
+  install -Dm755 glyph-desktop "${pkgdir}/usr/bin/glyph-desktop"
+  install -Dm755 glyph-cli "${pkgdir}/usr/bin/glyph-cli"
+  install -Dm755 glyph-mcp "${pkgdir}/usr/bin/glyph-mcp"
+  install -Dm644 logo.png "${pkgdir}/usr/share/pixmaps/glyph-ssh.png"
+  install -Dm644 glyph-ssh.desktop "${pkgdir}/usr/share/applications/glyph-ssh.desktop"
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Glyph
+Comment=SSH, SFTP, ZeroTier & Server Suite
+Exec=glyph-desktop
+Icon=glyph-ssh
+Categories=Network;RemoteAccess;
+Terminal=false

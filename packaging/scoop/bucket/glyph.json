@@ -1,0 +1,35 @@
+{
+    "version": "3.0.8",
+    "description": "SSH client with SFTP, server telemetry, Docker/Podman, VNC over SSH and an MCP server",
+    "homepage": "https://glyph.nratlabs.com/",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.8/Glyph-v3.0.8-windows-x64.zip",
+            "hash": "02cde2cdf7096a6dec3e84491a17c7456f147c916daf949c8dab4ee0c479dda0"
+        }
+    },
+    "bin": [
+        "glyph-cli.exe",
+        "glyph-mcp.exe"
+    ],
+    "shortcuts": [
+        [
+            "Glyph.exe",
+            "Glyph"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/TheLunatic1/Glyph"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/TheLunatic1/Glyph/releases/download/v$version/Glyph-v$version-windows-x64.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        }
+    }
+}

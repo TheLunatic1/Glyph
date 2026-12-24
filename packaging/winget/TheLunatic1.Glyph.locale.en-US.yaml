@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: TheLunatic1.Glyph
+PackageVersion: 3.0.8
+PackageLocale: en-US
+Publisher: TheLunatic1 (Salman Toha)
+PublisherUrl: https://github.com/TheLunatic1
+PublisherSupportUrl: https://github.com/TheLunatic1/Glyph/issues
+PackageName: Glyph
+PackageUrl: https://glyph.nratlabs.com/
+License: Apache-2.0
+LicenseUrl: https://github.com/TheLunatic1/Glyph/blob/main/LICENSE
+ShortDescription: SSH client with SFTP, server telemetry, Docker/Podman, VNC over SSH and an MCP server.
+Description: |-
+  Glyph is a desktop SSH client written in Rust. It has a terminal, a server telemetry dashboard, a dual-pane SFTP manager, a Docker and Podman console, a VNC-over-SSH viewer, an encrypted credential vault, a terminal CLI and an MCP server for AI agents.
+Tags:
+- docker
+- mcp
+- podman
+- sftp
+- ssh
+- ssh-client
+- terminal
+- vnc
+ReleaseNotesUrl: https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.8
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0
