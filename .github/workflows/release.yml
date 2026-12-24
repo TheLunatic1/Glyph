@@ -10,6 +10,8 @@ name: Release Glyph
 #   publish  runs only if every job above succeeded: checks that every expected
 #            file and its checksum are present, uploads everything to a DRAFT
 #            release, creates the tag, and only then makes the release public
+#   linux-repo  puts the .deb, .rpm and pacman packages of a new latest release
+#            into the package repositories (linux-repo.yml)
 #
 # So `releases/latest` never points at a release that is missing files or
 # SHA256SUMS.txt, a failed build leaves no tag and no public release behind,
@@ -59,10 +61,12 @@ env:
   APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 # appimagetool-x86_64.AppImage
   APPIMAGE_RUNTIME_VERSION: '20251108'
   APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d # runtime-x86_64
+  NFPM_VERSION: 2.49.2
+  NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15 # nfpm_2.49.2_Linux_x86_64.tar.gz
   NSIS_CHOCO_VERSION: '3.10' # only used if the runner image has no NSIS
   # Newest C library the Linux files may need. The build fails if a file needs
   # more. The release text states these numbers and the website reads them there.
-  LINUX_GLIBC: '2.35' # the programs: Ubuntu 22.04, Debian 12 and newer
+  LINUX_GLIBC: '2.35' # the programs: Ubuntu 22.04, Debian 12 and newer. Also in packaging/linux/nfpm.yaml
   LINUX_ZEROTIER_GLIBC: '2.38' # the embedded libzt: Ubuntu 24.04, Debian 13 and newer
 
 jobs:
@@ -539,7 +543,7 @@ jobs:
             dist/release/
 
       # ------------------------------------------------------------------- Linux
-      - name: Build & Package Linux (.tar.gz + .AppImage + Metadata)
+      - name: Build & Package Linux (.tar.gz + .AppImage + .deb/.rpm/pacman + Metadata)
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
@@ -612,18 +616,38 @@ jobs:
             --runtime-file "$RUNNER_TEMP/appimage-runtime" \
             dist/AppDir "dist/Glyph-$TAG-linux-x64.AppImage"
 
+          # The glyph-ssh packages, from the same programs. Nothing here signs
+          # them; linux-repo.yml signs the repositories they are put into.
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/nfpm.tar.gz" \
+            "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          printf '%s  %s\n' "$NFPM_SHA256" "$RUNNER_TEMP/nfpm.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
+          grep -qF "libc6 (>= $LINUX_GLIBC)" packaging/linux/nfpm.yaml
+          grep -qF "GLIBC_$LINUX_GLIBC" packaging/linux/nfpm.yaml
+          for package in "deb glyph-ssh_${VER}_amd64.deb" \
+            "rpm glyph-ssh-$VER-1.x86_64.rpm" \
+            "archlinux glyph-ssh-$VER-1-x86_64.pkg.tar.zst"; do
+            read -r packager file <<< "$package"
+            GLYPH_VERSION="$VER" "$RUNNER_TEMP/nfpm" package \
+              --config packaging/linux/nfpm.yaml --packager "$packager" --target "dist/$file"
+          done
+
           python3 scripts/gen_update_metadata.py \
             --manifest dist/latest-linux.yml \
             --version "$VER" \
             --primary "dist/Glyph-$TAG-linux-x64.AppImage" \
             --notes RELEASE_NOTES.md \
             --sha256-out dist/sha256-linux.txt \
-            --sha256-files "dist/Glyph-$TAG-linux-x64.tar.gz" "dist/Glyph-$TAG-linux-x64-cli.tar.gz" "dist/Glyph-$TAG-linux-x64.AppImage"
+            --sha256-files "dist/Glyph-$TAG-linux-x64.tar.gz" "dist/Glyph-$TAG-linux-x64-cli.tar.gz" "dist/Glyph-$TAG-linux-x64.AppImage" \
+              "dist/glyph-ssh_${VER}_amd64.deb" "dist/glyph-ssh-$VER-1.x86_64.rpm" "dist/glyph-ssh-$VER-1-x86_64.pkg.tar.zst"
 
           mkdir -p dist/release
           mv "dist/Glyph-$TAG-linux-x64.tar.gz" \
             "dist/Glyph-$TAG-linux-x64-cli.tar.gz" \
             "dist/Glyph-$TAG-linux-x64.AppImage" \
+            "dist/glyph-ssh_${VER}_amd64.deb" \
+            "dist/glyph-ssh-$VER-1.x86_64.rpm" \
+            "dist/glyph-ssh-$VER-1-x86_64.pkg.tar.zst" \
             dist/latest-linux.yml \
             dist/sha256-linux.txt \
             dist/release/
@@ -652,6 +676,8 @@ jobs:
     # Settings > Environments, add yourself as a required reviewer, then
     # uncomment the next line. Every release then waits here for your click.
     # environment: release
+    outputs:
+      make_latest: ${{ steps.publish.outputs.make_latest }}
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       VER: ${{ needs.prepare.outputs.version }}
@@ -691,6 +717,9 @@ jobs:
             "Glyph-$TAG-linux-x64.tar.gz"
             "Glyph-$TAG-linux-x64-cli.tar.gz"
             "Glyph-$TAG-linux-x64.AppImage"
+            "glyph-ssh_${VER}_amd64.deb"
+            "glyph-ssh-$VER-1.x86_64.rpm"
+            "glyph-ssh-$VER-1-x86_64.pkg.tar.zst"
           )
           manifests=(latest.yml latest-mac.yml latest-linux.yml)
           for f in "${binaries[@]}" "${manifests[@]}" sha256-windows.txt sha256-macos.txt sha256-linux.txt; do
@@ -754,6 +783,7 @@ jobs:
       #     rm -f "$RUNNER_TEMP/minisign.key"
 
       - name: Upload to a draft release, tag, then publish
+        id: publish
         shell: bash
         run: |
           set -euo pipefail
@@ -851,6 +881,21 @@ jobs:
           gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
             -F draft=false -F "prerelease=$prerelease" -f "make_latest=$make_latest" \
             --jq '"Published " + .html_url'
+          echo "make_latest=$make_latest" >> "$GITHUB_OUTPUT"
+
+  linux-repo:
+    name: Linux package repository
+    needs: [prepare, publish]
+    if: needs.publish.outputs.make_latest == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/linux-repo.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets:
+      LINUX_REPO_GPG_KEY: ${{ secrets.LINUX_REPO_GPG_KEY }}
 
   website:
     name: Refresh the website

@@ -19,7 +19,9 @@ use glyph_core::models::{
     KnownHostEntry, ServerEntry, ServerSummary, SshKeyAlgorithm, SshKeySummary, SyncBackend,
 };
 use glyph_core::ui_prefs::{read_ui_launch_mode, resolve_cli_binary_path, UiLaunchMode};
-use glyph_core::updater::{is_newer_version, select_desktop_update_asset, UpdateInstallKind};
+use glyph_core::updater::{
+    is_newer_version, select_desktop_update_asset, system_package_update_command, UpdateInstallKind,
+};
 use iced::widget::{
     button, checkbox, column, container, image, mouse_area, pick_list, row, scrollable, space,
     stack, text, text_input,
@@ -3435,7 +3437,9 @@ fn view_settings_updates<'a>(updater: &'a AppUpdateState) -> Element<'a, ModalMs
                 .style(secondary_button)
                 .on_press(ModalMsg::OpenUpdateModal),
             );
-            if select_desktop_update_asset(rel).is_some() {
+            if system_package_update_command().is_none()
+                && select_desktop_update_asset(rel).is_some()
+            {
                 btn_row = btn_row.push(
                     button(
                         row![
@@ -3480,7 +3484,16 @@ fn view_settings_updates<'a>(updater: &'a AppUpdateState) -> Element<'a, ModalMs
         .align_y(alignment::Vertical::Center),]
         .spacing(6);
 
-        if let Some((asset, _)) = select_desktop_update_asset(rel) {
+        if let Some(command) = system_package_update_command() {
+            if newer {
+                release_card = release_card.push(
+                    text(format!("Update with: {command}"))
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(TEXT_LIGHT),
+                );
+            }
+        } else if let Some((asset, _)) = select_desktop_update_asset(rel) {
             let sz = if asset.size > 0 {
                 format!(" ({})", format_bytes(asset.size))
             } else {

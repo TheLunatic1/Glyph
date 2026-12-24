@@ -4,3 +4,4 @@
 # Package files are copied into other repositories, and the AUR checks the
 # launcher file's checksum: keep LF on every system.
 packaging/** text eol=lf
+website/public/linux text eol=lf

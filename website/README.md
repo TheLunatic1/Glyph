@@ -7,6 +7,7 @@ Two static pages, with no framework and no build step. `public/` is the whole si
 | `index.html`, `home.js` | Home page: screens, agent levels, the command-line demo |
 | `download.html`, `download.js` | Download page: picks a file for the visitor's system, checksums, release notes |
 | `early.js`, `site.js`, `style.css` | Shared: navigation, search, release details, the word drawn in characters |
+| `linux` | Shell script that adds the Linux package repository: `curl -fsSL https://glyph.nratlabs.com/linux \| sudo sh` |
 | `llms.txt`, `robots.txt`, `sitemap.xml` | For AI agents and search engines |
 | `releases.json`, `code.json` | Stored release list and code figures, written by `update-release.py` |
 

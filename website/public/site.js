@@ -61,6 +61,9 @@ const FILES = {
   "lin-appimage": /-linux-x64\.AppImage$/,
   "lin-tar": /-linux-x64\.tar\.gz$/,
   "lin-cli": /-linux-x64-cli\.tar\.gz$/,
+  "lin-deb": /^glyph-ssh_.*_amd64\.deb$/,
+  "lin-rpm": /^glyph-ssh-.*\.x86_64\.rpm$/,
+  "lin-arch": /^glyph-ssh-.*-x86_64\.pkg\.tar\.zst$/,
 };
 const versionOf = (release) => release.tag_name.replace(/^v/, "");
 const dateOf = (iso) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });

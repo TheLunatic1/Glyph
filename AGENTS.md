@@ -12,6 +12,7 @@ Glyph/
 │   ├── workflows/
 │   │   ├── ci.yml            # rustfmt, cargo-deny, script tests + libzt.dll hash, NSIS compile; Win/Mac/Linux: banned-crate check, clippy -D warnings, cargo test. Reusable (workflow_call) as the release gate
 │   │   ├── release.yml       # prepare -> CI gate -> build (read-only) -> publish: verify files + SHA256SUMS.txt, draft release, create tag v<version>, publish
+│   │   ├── linux-repo.yml    # After a release: signs the apt, dnf/zypper and pacman repositories and puts them on GitHub Pages
 │   │   └── security-guard.yml # "Known-indicator tripwire": greps for one known JavaScript dropper (see SECURITY.md). Not a malware scanner
 │   ├── dependabot.yml        # Cargo and GitHub Actions update PRs
 │   └── ISSUE_TEMPLATE/, PULL_REQUEST_TEMPLATE.md
@@ -25,11 +26,12 @@ Glyph/
 │   ├── install.sh            # Linux/macOS installer (fails closed on checksums)
 │   ├── installer.nsi         # NSIS Windows installer
 │   ├── gen_update_metadata.py # latest*.yml manifests and the per-version release body
+│   ├── build_linux_repo.sh   # Signed package repositories from the glyph-ssh packages (run by linux-repo.yml)
 │   ├── check_linux_glibc.py  # Fails the release if a Linux file needs a newer glibc than LINUX_GLIBC in release.yml
 │   ├── legacy-mcp-shim.cjs   # Bridge for MCP configs written by Glyph v2
 │   └── tests/                # test_install.sh, test_gen_update_metadata.py, test_check_linux_glibc.py (run by ci.yml)
-├── packaging/                # Arch Linux (AUR) package files; copied by hand to the AUR (see packaging/README.md)
-├── website/                  # Marketing page: static HTML/CSS/JS in public/, no build step (see website/README.md)
+├── packaging/                # linux/: glyph-ssh .deb, .rpm and pacman package (nfpm), signing key guide; aur/: AUR package, copied by hand
+├── website/                  # Marketing page: static HTML/CSS/JS in public/, no build step (see website/README.md). public/linux is the script that adds the package repository
 ├── render.yaml               # Render static-site settings and security headers for website/public
 ├── deny.toml                 # cargo-deny: advisories, licence allow-list, banned crates, crates.io only
 ├── SECURITY.md               # Reporting, threat model, past-incident advisory

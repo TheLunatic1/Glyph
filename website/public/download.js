@@ -3,14 +3,14 @@
 // The C library (glibc) each system has. Compared with what the newest release
 // needs, this decides between the desktop app and the command line.
 const DISTROS = {
-  arch: { name: "Arch, Manjaro and EndeavourOS", glibc: 2.44, fuse: "sudo pacman -S fuse3" },
-  fedora: { name: "Fedora 44 and newer", glibc: 2.43, fuse: "sudo dnf install fuse3" },
-  ubuntu: { name: "Ubuntu 26.04 and newer", glibc: 2.43, fuse: "sudo apt install fuse3" },
-  debian: { name: "Debian testing", glibc: 2.43, fuse: "sudo apt install fuse3" },
-  "fedora-old": { name: "Fedora 42 and 43", glibc: 2.41, fuse: "sudo dnf install fuse3" },
-  "ubuntu-old": { name: "Ubuntu 22.04 and 24.04", glibc: 2.35, fuse: "sudo apt install fuse3" },
-  "debian-old": { name: "Debian 12 and 13", glibc: 2.36, fuse: "sudo apt install fuse3" },
-  mint: { name: "Linux Mint 22", glibc: 2.39, fuse: "sudo apt install fuse3" },
+  arch: { name: "Arch, Manjaro and EndeavourOS", glibc: 2.44, install: "sudo pacman -Syu glyph-ssh", fuse: "sudo pacman -S fuse3" },
+  fedora: { name: "Fedora 44 and newer", glibc: 2.43, install: "sudo dnf install glyph-ssh", fuse: "sudo dnf install fuse3" },
+  ubuntu: { name: "Ubuntu 26.04 and newer", glibc: 2.43, install: "sudo apt install glyph-ssh", fuse: "sudo apt install fuse3" },
+  debian: { name: "Debian testing", glibc: 2.43, install: "sudo apt install glyph-ssh", fuse: "sudo apt install fuse3" },
+  "fedora-old": { name: "Fedora 42 and 43", glibc: 2.41, install: "sudo dnf install glyph-ssh", fuse: "sudo dnf install fuse3" },
+  "ubuntu-old": { name: "Ubuntu 22.04 and 24.04", glibc: 2.35, install: "sudo apt install glyph-ssh", fuse: "sudo apt install fuse3" },
+  "debian-old": { name: "Debian 12 and 13", glibc: 2.36, install: "sudo apt install glyph-ssh", fuse: "sudo apt install fuse3" },
+  mint: { name: "Linux Mint 22", glibc: 2.39, install: "sudo apt install glyph-ssh", fuse: "sudo apt install fuse3" },
   other: { name: "other systems", glibc: null },
 };
 const ABOUT = {
@@ -24,6 +24,9 @@ const ABOUT = {
   "lin-appimage": ["Linux", "The app as one file, no installation"],
   "lin-tar": ["Linux", "All three programs"],
   "lin-cli": ["Linux", "Command line only"],
+  "lin-deb": ["Linux", "Package for Ubuntu, Debian and Mint"],
+  "lin-rpm": ["Linux", "Package for Fedora and openSUSE"],
+  "lin-arch": ["Linux", "Package for Arch and Manjaro"],
 };
 
 {
@@ -48,6 +51,9 @@ const ABOUT = {
     const d = DISTROS[picked.value];
     const need = newest ? glibcOf(newest) : "2.43";
     const cli = d.glibc !== null && d.glibc < Number(need);
+    // Releases up to 3.0.8 have no packages.
+    $("lin-package").hidden = cli || !d.install || !newest || !fileOf(newest, "lin-deb");
+    if (d.install) $("cmd-package").textContent = d.install;
     $("lin-main").dataset.file = cli ? "lin-cli" : "lin-appimage";
     $("lin-label").textContent = cli ? "Download the command line" : "Download the AppImage";
     $("lin-why").textContent = {
@@ -114,7 +120,7 @@ const ABOUT = {
     try { kept = localStorage.getItem("glyph:distro"); } catch { /* storage is off */ }
     if (!Object.hasOwn(DISTROS, kept || "")) kept = sys.distro === "arch" ? "arch" : null;
     if (kept) document.querySelector(`input[name=distro][value="${kept}"]`).checked = true;
-    else if (sys.distro) $("lin-ask").textContent = `Your browser says ${sys.distro[0].toUpperCase()}${sys.distro.slice(1)}, but not which version. Choose it to get the right file.`;
+    else if (sys.distro) $("lin-ask").textContent = `Your browser says ${sys.distro[0].toUpperCase()}${sys.distro.slice(1)}, but not which version. Choose it to get the right commands.`;
     showDistro();
   });
 

@@ -310,6 +310,9 @@ html:not(.phone) .on-phone{display:none}
 #lin-ask{margin-top:18px;color:var(--text)}
 #lin-why{font-size:20px;min-height:4.6em}
 #lin-result .get{margin-top:20px}
+#lin-package h3{margin-top:28px}
+#lin-package pre{white-space:pre-wrap}
+#lin-package h3:first-child{margin-top:0}
 #lin-result .others{margin-top:20px}
 #lin-result .small{margin-top:8px;color:var(--soft)}
 .started{margin-top:18px;font-size:20px;font-weight:600;overflow-wrap:anywhere}

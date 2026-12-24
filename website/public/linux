@@ -1,0 +1,144 @@
+#!/bin/sh
+# Adds Glyph's package repository to this Linux system. Afterwards Glyph is installed
+# and updated like any other package.
+#
+#   curl -fsSL https://glyph.nratlabs.com/linux | sudo sh
+#   curl -fsSL https://glyph.nratlabs.com/linux | sudo sh -s -- --remove
+#
+# It installs no program. It writes Glyph's signing key and one repository entry:
+#   apt      /etc/apt/keyrings/glyph-ssh.asc, /etc/apt/sources.list.d/glyph-ssh.list
+#   dnf      /etc/yum.repos.d/glyph-ssh.repo
+#   zypper   /etc/zypp/repos.d/glyph-ssh.repo
+#   pacman   a [glyph-ssh] section in /etc/pacman.conf (backup: pacman.conf.glyph-bak)
+#            and the key in pacman's keyring
+set -eu
+
+# Tests point this at a local server.
+BASE="${GLYPH_REPO_URL:-https://thelunatic1.github.io/Glyph}"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'glyph: %s\n' "$*" >&2; exit 1; }
+
+fetch() {
+  if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$1"
+  else die "curl or wget is needed."
+  fi
+}
+
+fetch_key() {
+  fetch "$BASE/key.asc" "$1" || die "Could not download $BASE/key.asc. Nothing was changed."
+  grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$1" || die "$BASE/key.asc is not a key. Nothing was changed."
+}
+
+rpm_repo() {
+  cat <<REPO
+[glyph-ssh]
+name=Glyph
+baseurl=$BASE/rpm
+enabled=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=$BASE/key.asc
+REPO
+}
+
+# Prints pacman.conf without our section.
+pacman_conf_without_glyph() {
+  awk '/^\[/ { ours = ($0 ~ /^\[glyph-ssh\]/) } !ours' /etc/pacman.conf
+}
+
+# Rewrites pacman.conf in one step, so it is never left half-written.
+write_pacman_conf() {
+  cp -p /etc/pacman.conf /etc/pacman.conf.glyph-bak
+  cp -p /etc/pacman.conf /etc/pacman.conf.glyph-new
+  cat "$1" > /etc/pacman.conf.glyph-new
+  mv /etc/pacman.conf.glyph-new /etc/pacman.conf
+}
+
+main() {
+  action=add
+  case "${1:-}" in
+    '') ;;
+    --remove) action=remove ;;
+    *) die "Unknown option: $1 (only --remove is known)" ;;
+  esac
+  [ "$(uname -s)" = Linux ] || die "This is for Linux."
+  [ "$(id -u)" = 0 ] || die "Run it as root: curl -fsSL https://glyph.nratlabs.com/linux | sudo sh"
+  if [ "$action" = add ] && [ "$(uname -m)" != x86_64 ]; then
+    die "Glyph's Linux packages are for x86_64 only; this is $(uname -m)."
+  fi
+
+  if command -v apt-get >/dev/null 2>&1 && [ -d /etc/apt ]; then system=apt
+  elif command -v zypper >/dev/null 2>&1; then system=zypper
+  elif command -v dnf >/dev/null 2>&1; then system=dnf
+  elif command -v pacman >/dev/null 2>&1 && [ -f /etc/pacman.conf ]; then system=pacman
+  else die "No apt, dnf, zypper or pacman found. Other downloads: https://glyph.nratlabs.com/download.html"
+  fi
+
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+
+  if [ "$action" = remove ]; then
+    case "$system" in
+      apt) rm -f /etc/apt/sources.list.d/glyph-ssh.list /etc/apt/keyrings/glyph-ssh.asc ;;
+      dnf) rm -f /etc/yum.repos.d/glyph-ssh.repo ;;
+      zypper) rm -f /etc/zypp/repos.d/glyph-ssh.repo ;;
+      pacman)
+        if grep -q '^\[glyph-ssh\]' /etc/pacman.conf; then
+          pacman_conf_without_glyph > "$tmp/pacman.conf"
+          write_pacman_conf "$tmp/pacman.conf"
+        fi
+        ;;
+    esac
+    say "Removed Glyph's package repository. Glyph itself, if installed, is still there."
+    return
+  fi
+
+  fetch_key "$tmp/key.asc"
+  case "$system" in
+    apt)
+      install -d -m 0755 /etc/apt/keyrings
+      install -m 0644 "$tmp/key.asc" /etc/apt/keyrings/glyph-ssh.asc
+      printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/glyph-ssh.asc] %s/deb stable main\n' "$BASE" \
+        > /etc/apt/sources.list.d/glyph-ssh.list
+      chmod 0644 /etc/apt/sources.list.d/glyph-ssh.list
+      apt-get update
+      next="sudo apt install glyph-ssh"
+      ;;
+    dnf)
+      rpm_repo > "$tmp/repo"
+      install -m 0644 "$tmp/repo" /etc/yum.repos.d/glyph-ssh.repo
+      next="sudo dnf install glyph-ssh"
+      ;;
+    zypper)
+      rpm --import "$tmp/key.asc"
+      rpm_repo > "$tmp/repo"
+      # Without this zypper never looks for new versions by itself.
+      printf 'autorefresh=1\n' >> "$tmp/repo"
+      install -m 0644 "$tmp/repo" /etc/zypp/repos.d/glyph-ssh.repo
+      next="sudo zypper install glyph-ssh"
+      ;;
+    pacman)
+      fpr="$(gpg --homedir "$tmp" --show-keys --with-colons "$tmp/key.asc" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+      [ -n "$fpr" ] || die "Could not read Glyph's key. Nothing was changed."
+      pacman-key --add "$tmp/key.asc"
+      pacman-key --lsign-key "$fpr"
+      pacman_conf_without_glyph > "$tmp/pacman.conf"
+      printf '[glyph-ssh]\nSigLevel = Required\nServer = %s/arch\n' "$BASE" >> "$tmp/pacman.conf"
+      write_pacman_conf "$tmp/pacman.conf"
+      # With -Syu: Arch does not support installing onto an out-of-date system.
+      next="sudo pacman -Syu glyph-ssh"
+      ;;
+  esac
+
+  say ""
+  say "Glyph's package repository is set up. Install Glyph with:"
+  say ""
+  say "  $next"
+  say ""
+  say "After that it updates together with the rest of your system."
+}
+
+# Last line on purpose: a download that stops half-way runs nothing.
+main "$@"

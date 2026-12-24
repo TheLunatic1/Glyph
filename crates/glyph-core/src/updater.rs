@@ -18,6 +18,39 @@ pub fn ensure_rustls_ring_provider() {
     });
 }
 
+/// Installed by the `glyph-ssh` system packages (packaging/linux/nfpm.yaml). Holds the
+/// command that updates the package.
+const PACKAGE_UPDATE_COMMAND_FILE: &str = "/usr/share/glyph-ssh/update-command";
+
+/// The command that updates Glyph when this copy belongs to a system package (`apt`, `dnf`,
+/// `zypper` or `pacman`). Such a copy must not replace its own files: the package manager
+/// would no longer know what is installed. `None` for every other kind of install.
+pub fn system_package_update_command() -> Option<&'static str> {
+    static COMMAND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    COMMAND
+        .get_or_init(|| {
+            if !cfg!(target_os = "linux") {
+                return None;
+            }
+            package_update_command(
+                &std::env::current_exe().ok()?,
+                Path::new(PACKAGE_UPDATE_COMMAND_FILE),
+            )
+        })
+        .as_deref()
+}
+
+/// A copy in the user's own folder is not the package's, even when the package is installed
+/// as well.
+fn package_update_command(exe: &Path, command_file: &Path) -> Option<String> {
+    if exe.parent() != Some(Path::new("/usr/bin")) {
+        return None;
+    }
+    let text = std::fs::read_to_string(command_file).ok()?;
+    let command = text.lines().next()?.trim();
+    (!command.is_empty()).then(|| command.to_string())
+}
+
 /// Metadata describing an individual downloadable asset attached to a GitHub release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseAsset {
@@ -897,6 +930,9 @@ pub async fn download_update_asset(
     if cancel.is_cancelled() {
         bail!("Update download cancelled");
     }
+    if let Some(command) = system_package_update_command() {
+        bail!("Glyph was installed as a system package. Update it with: {command}");
+    }
     let (asset, install_kind) = select_desktop_update_asset(release).ok_or_else(|| {
         anyhow!(
             "No compatible update binary found in {} for {}",
@@ -1405,6 +1441,32 @@ open -n "$APP"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_packaged_copy_reports_a_package_update_command() {
+        let dir = std::env::temp_dir().join(format!("glyph-pkg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("update-command");
+        let packaged = Path::new("/usr/bin/glyph-desktop");
+        assert_eq!(package_update_command(packaged, &file), None);
+
+        std::fs::write(&file, "sudo apt install glyph-ssh\n").unwrap();
+        assert_eq!(
+            package_update_command(packaged, &file).as_deref(),
+            Some("sudo apt install glyph-ssh")
+        );
+        for other in [
+            "/home/me/.local/bin/glyph-desktop",
+            "/usr/local/bin/glyph-cli",
+            "glyph-cli",
+        ] {
+            assert_eq!(package_update_command(Path::new(other), &file), None);
+        }
+
+        std::fs::write(&file, "\n").unwrap();
+        assert_eq!(package_update_command(packaged, &file), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

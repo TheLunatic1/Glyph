@@ -6,8 +6,8 @@ use crate::theme::{
 };
 use crate::ui::icons;
 use glyph_core::updater::{
-    select_desktop_update_asset, DownloadedUpdate, ReleaseInfo, UpdateDownloadProgress,
-    UpdateInstallKind,
+    select_desktop_update_asset, system_package_update_command, DownloadedUpdate, ReleaseInfo,
+    UpdateDownloadProgress, UpdateInstallKind,
 };
 use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack, text};
 use iced::{alignment, Background, Border, Color, Element, Length, Shadow, Theme};
@@ -648,7 +648,16 @@ fn view_available_body<'a>(state: &'a AppUpdateState) -> Element<'a, UpdateMsg> 
     .spacing(8)
     .align_y(alignment::Vertical::Center);
 
-    if selected.is_some() {
+    if let Some(command) = system_package_update_command() {
+        col = col.push(
+            text(format!(
+                "Glyph was installed as a system package. Update it in a terminal with:\n{command}"
+            ))
+            .size(12)
+            .font(FONT_MONO)
+            .color(TEXT_LIGHT),
+        );
+    } else if selected.is_some() {
         actions = actions.push(
             button(
                 row![

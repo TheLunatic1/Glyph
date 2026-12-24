@@ -1,0 +1,110 @@
+name: Linux package repository
+
+# Publishes the glyph-ssh packages of one release as signed apt, dnf/zypper and
+# pacman repositories on GitHub Pages: https://thelunatic1.github.io/Glyph/
+# website/public/linux points users' systems there.
+#
+# release.yml runs this after it published a release that becomes the latest one.
+# If it fails, the release itself is fine: fix the cause and use "Run workflow".
+#
+# Needs, once: Settings > Pages > Source "GitHub Actions", and the secret
+# LINUX_REPO_GPG_KEY (packaging/linux/README.md).
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Published release to take the packages from
+        type: string
+        required: true
+    secrets:
+      LINUX_REPO_GPG_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Published release to take the packages from, e.g. v3.0.9. Empty = the latest.'
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: linux-repo
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install the repository tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c libarchive-tools makepkg pacman-package-manager rpm-common
+
+      - name: Download the packages and check them
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$(gh release view --json tagName --jq .tagName)}"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a release tag like v1.2.3."
+            exit 1
+          fi
+          gh release download "$TAG" --dir packages \
+            --pattern 'glyph-ssh[-_]*' --pattern SHA256SUMS.txt
+          cd packages
+          grep -E '  glyph-ssh[-_]' SHA256SUMS.txt | sha256sum --check --strict
+          rm SHA256SUMS.txt
+          echo "::notice::Publishing the packages of $TAG"
+
+      - name: Build and sign the repositories
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.LINUX_REPO_GPG_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The secret LINUX_REPO_GPG_KEY is not set. See packaging/linux/README.md, then run this workflow again."
+            exit 1
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          install -d -m 0700 "$GNUPGHOME"
+          trap 'gpgconf --kill all || true; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --quiet --import
+          unset SIGNING_KEY
+          scripts/build_linux_repo.sh packages site
+
+      - name: Hand the files to GitHub Pages
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    name: Publish on GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

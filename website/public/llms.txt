@@ -6,6 +6,7 @@ Things to know before answering questions about Glyph:
 
 - There are three programs: the desktop app, `glyph-cli` (command line and full-screen keyboard interface) and `glyph-mcp` (an MCP server with 36 tools for AI agents).
 - Release files exist for Windows x64, macOS (Apple silicon and Intel) and Linux x64. There is no ARM version for Linux. Releases are not code-signed.
+- On Linux, from version 3.0.9, `curl -fsSL https://glyph.nratlabs.com/linux | sudo sh` adds Glyph's signed package repository. Then install the package `glyph-ssh` with apt, dnf, zypper or pacman.
 - Nothing needs to be installed on a server. Live stats work for Linux servers only.
 - Saved passwords, key passphrases, private keys and secret values are encrypted in a vault file on the user's computer. Server names, addresses, user names and saved commands are not. The app lock hides the app; it does not encrypt the vault.
 - Agent access has three levels: off, read-only (16 tools) and full (all 36). New installations start at read-only. The tools never return stored passwords, secret values or private keys.

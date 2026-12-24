@@ -12,7 +12,8 @@ use glyph_core::ui_prefs::{
 use glyph_core::updater::{
     create_private_staging_dir, download_named_release_asset, fetch_latest_release,
     is_newer_version, select_cli_update_asset, select_desktop_update_asset_for,
-    verify_downloaded_update, ReleaseAsset, ReleaseInfo, UpdateInstallKind,
+    system_package_update_command, verify_downloaded_update, ReleaseAsset, ReleaseInfo,
+    UpdateInstallKind,
 };
 use glyph_core::zerotier;
 use std::fs;
@@ -290,12 +291,29 @@ pub async fn cmd_update(
             if !release.release_notes.is_empty() {
                 println!("\n{}", release.release_notes);
             }
-            println!("\nRun `glyph update` to download, check the SHA-256, and install.");
+            match system_package_update_command() {
+                Some(command) => println!("\nUpdate with: {command}"),
+                None => {
+                    println!("\nRun `glyph update` to download, check the SHA-256, and install.")
+                }
+            }
         } else {
             println!(
                 "Glyph v{APP_VERSION} is already up to date (latest: {}).",
                 release.version
             );
+        }
+        return Ok(());
+    }
+
+    if let Some(command) = system_package_update_command() {
+        if newer {
+            println!(
+                "Glyph {} is available. This copy was installed as a system package. Update it with:\n  {command}",
+                release.version
+            );
+        } else {
+            println!("Glyph v{APP_VERSION} is already up to date.");
         }
         return Ok(());
     }
@@ -518,6 +536,9 @@ fn install_linux_desktop_entry(_exec_bin: &Path, _icon_src: Option<&Path>) -> Re
 }
 
 pub async fn cmd_desktop_install(appimage: bool) -> Result<()> {
+    if let Some(command) = system_package_update_command() {
+        bail!("The desktop app is part of the installed system package. Update it with: {command}");
+    }
     let release = fetch_latest_release(GLYPH_REPO, None).await?;
     println!("Installing Glyph Desktop {}...", release.version);
     let tmp_dir = temp_update_dir()?;
@@ -616,7 +637,11 @@ pub fn cmd_uninstall(desktop: bool, all: bool, yes: bool, purge_data: bool) -> R
         } else {
             vec![bin_dir.join("glyph-cli"), bin_dir.join("glyph")]
         };
-        if let Ok(exe) = std::env::current_exe() {
+        if system_package_update_command().is_some() {
+            println!(
+                "This copy of Glyph is a system package: remove `glyph-ssh` with your package manager."
+            );
+        } else if let Ok(exe) = std::env::current_exe() {
             if !cli_targets.contains(&exe) {
                 cli_targets.push(exe);
             }

@@ -19,10 +19,10 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/IBMPlexSans-Medium-Latin1.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/IBMPlexMono-Bold-Latin1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=e65c3450">
+<link rel="stylesheet" href="style.css?v=92b7cedc">
 <script src="early.js?v=a3893942"></script>
-<script src="site.js?v=a17761fb" defer></script>
-<script src="download.js?v=abf870ed" defer></script>
+<script src="site.js?v=355840ec" defer></script>
+<script src="download.js?v=9966af3d" defer></script>
 </head>
 <body data-page="download">
 <a class="skip" href="#main">Skip to content</a>
@@ -123,9 +123,17 @@
           <label><input type="radio" name="distro" value="other"><span>Something else</span></label>
         </div>
       </fieldset>
-      <p id="lin-ask">Browsers don't say which Linux you have. Choose it to get the right file.</p>
+      <p id="lin-ask">Browsers don't say which Linux you have. Choose it to get the right commands.</p>
     </div>
     <div id="lin-result" aria-live="polite">
+      <div id="lin-package" hidden>
+        <h3>1. Add Glyph's packages, once</h3>
+        <div class="copy"><pre tabindex="0"><code id="cmd-repo">curl -fsSL https://glyph.nratlabs.com/linux | sudo sh</code></pre><button type="button" data-copy="cmd-repo" aria-label="Copy the setup command">Copy</button></div>
+        <h3>2. Install Glyph</h3>
+        <div class="copy"><pre tabindex="0"><code id="cmd-package">sudo apt install glyph-ssh</code></pre><button type="button" data-copy="cmd-package" aria-label="Copy the install command">Copy</button></div>
+        <p class="small">Glyph then updates with the rest of your system. The first command adds Glyph's package repository and signing key, and installs nothing. You can <a href="https://github.com/TheLunatic1/Glyph/blob/main/website/public/linux">read it first</a>.</p>
+        <h3>Or without installing</h3>
+      </div>
       <p id="lin-why">One file that runs without installing. It needs glibc <span data-glibc>2.43</span> or newer.</p>
       <a class="btn get" id="lin-main" data-file="lin-appimage" href="https://github.com/TheLunatic1/Glyph/releases/download/v3.0.4/Glyph-v3.0.4-linux-x64.AppImage"><span id="lin-label">Download the AppImage</span><span class="size">30 MB</span></a>
       <h3>Then</h3>

@@ -1,0 +1,109 @@
+# The glyph-ssh package for apt, dnf/zypper and pacman. Built in release.yml with
+# nfpm from the repository's root, after `cargo build --workspace --release`.
+name: glyph-ssh
+arch: amd64
+platform: linux
+version: ${GLYPH_VERSION}
+release: 1
+section: net
+priority: optional
+maintainer: TheLunatic1 <TheLunatic1@users.noreply.github.com>
+description: |
+  SSH client with SFTP, server telemetry, Docker/Podman and VNC over SSH
+  A desktop app (glyph-desktop), a command line and terminal interface (glyph-cli)
+  and an MCP server for AI agents (glyph-mcp).
+homepage: https://glyph.nratlabs.com/
+license: Apache-2.0
+
+contents:
+  - src: target/release/glyph-desktop
+    dst: /usr/bin/glyph-desktop
+    file_info: { mode: 0755 }
+  - src: target/release/glyph-cli
+    dst: /usr/bin/glyph-cli
+    file_info: { mode: 0755 }
+  - src: target/release/glyph-mcp
+    dst: /usr/bin/glyph-mcp
+    file_info: { mode: 0755 }
+  - src: packaging/linux/glyph-ssh.desktop
+    dst: /usr/share/applications/glyph-ssh.desktop
+    file_info: { mode: 0644 }
+  - src: assets/logo.png
+    dst: /usr/share/pixmaps/glyph-ssh.png
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/licenses/glyph-ssh/LICENSE
+    file_info: { mode: 0644 }
+  - src: THIRD-PARTY-NOTICES.md
+    dst: /usr/share/licenses/glyph-ssh/THIRD-PARTY-NOTICES.md
+    file_info: { mode: 0644 }
+  - src: assets/libzt/LICENSE-LIBZT.txt
+    dst: /usr/share/licenses/glyph-ssh/LICENSE-LIBZT.txt
+    file_info: { mode: 0644 }
+  # Glyph shows this command instead of replacing its own files (updater.rs).
+  - src: packaging/linux/update-command/deb
+    dst: /usr/share/glyph-ssh/update-command
+    packager: deb
+    file_info: { mode: 0644 }
+  - src: packaging/linux/update-command/rpm
+    dst: /usr/share/glyph-ssh/update-command
+    packager: rpm
+    file_info: { mode: 0644 }
+  - src: packaging/linux/update-command/archlinux
+    dst: /usr/share/glyph-ssh/update-command
+    packager: archlinux
+    file_info: { mode: 0644 }
+
+# The programs link only glibc and libgcc; the window system, keyboard and D-Bus
+# libraries are loaded when the app starts, so no tool can find them by itself.
+# The glibc number is LINUX_GLIBC in release.yml.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libdbus-1-3
+      - libwayland-client0
+      - libx11-6
+      - libx11-xcb1
+      - libxcursor1
+      - libxi6
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libxrandr2
+    recommends:
+      - libegl1
+      - libvulkan1
+      - libwayland-egl1
+      - xdg-desktop-portal
+  rpm:
+    # Library names, not package names: Fedora and openSUSE name packages differently.
+    depends:
+      - libc.so.6(GLIBC_2.35)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libdbus-1.so.3()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libX11.so.6()(64bit)
+      - libX11-xcb.so.1()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libXrandr.so.2()(64bit)
+    recommends:
+      - libEGL.so.1()(64bit)
+      - libvulkan.so.1()(64bit)
+      - libwayland-egl.so.1()(64bit)
+      - xdg-desktop-portal
+  archlinux:
+    depends:
+      - glibc
+      - gcc-libs
+      - dbus
+      - libx11
+      - libxcursor
+      - libxi
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libxrandr
+      - wayland

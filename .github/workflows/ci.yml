@@ -96,6 +96,10 @@ jobs:
           bash -n scripts/install.sh
           shellcheck --severity=warning scripts/install.sh scripts/tests/test_install.sh
 
+      - name: Lint the Linux package repository scripts
+        shell: bash
+        run: shellcheck --severity=warning scripts/build_linux_repo.sh website/public/linux
+
       - name: Test scripts/install.sh
         shell: bash
         run: bash scripts/tests/test_install.sh

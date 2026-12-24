@@ -1,14 +1,14 @@
 {
  "lines": {
   "glyph-api": 5579,
-  "glyph-cli": 5396,
-  "glyph-core": 24620,
-  "glyph-desktop": 33419,
+  "glyph-cli": 5421,
+  "glyph-core": 25955,
+  "glyph-desktop": 34089,
   "glyph-mcp": 3799,
   "glyph-terminal": 2873,
-  "glyph-vnc": 2715
+  "glyph-vnc": 2862
  },
- "tests": 396,
+ "tests": 411,
  "files": {
   "glyph-api": {
    "src/lib.rs": 3650,
@@ -16,7 +16,7 @@
   },
   "glyph-cli": {
    "src/main.rs": 600,
-   "src/self_update.rs": 775,
+   "src/self_update.rs": 800,
    "src/ssh_client.rs": 1716,
    "src/tui.rs": 1580,
    "src/vault_ops.rs": 725
@@ -28,7 +28,7 @@
    "src/containers.rs": 456,
    "src/crypto.rs": 1365,
    "src/importers.rs": 1572,
-   "src/lib.rs": 19,
+   "src/lib.rs": 20,
    "src/local_pty.rs": 228,
    "src/mcp_config.rs": 1737,
    "src/models.rs": 931,
@@ -40,8 +40,9 @@
    "src/telnet.rs": 325,
    "src/tunnels.rs": 404,
    "src/ui_prefs.rs": 342,
-   "src/updater.rs": 2319,
+   "src/updater.rs": 2381,
    "src/vault.rs": 4543,
+   "src/vnc_setup.rs": 1272,
    "src/zerotier.rs": 1983,
    "tests/glyph_share.rs": 398,
    "tests/ssh_e2e.rs": 1850
@@ -50,7 +51,7 @@
    "build.rs": 16,
    "src/app/api_events.rs": 530,
    "src/app/boot.rs": 559,
-   "src/app/bus_events.rs": 556,
+   "src/app/bus_events.rs": 557,
    "src/app/clipboard.rs": 135,
    "src/app/connect.rs": 683,
    "src/app/containers.rs": 226,
@@ -67,9 +68,9 @@
    "src/app/tunnels.rs": 136,
    "src/app/updates.rs": 309,
    "src/app/view.rs": 463,
-   "src/app/vnc.rs": 164,
-   "src/app/windows.rs": 521,
-   "src/app.rs": 975,
+   "src/app/vnc.rs": 462,
+   "src/app/windows.rs": 529,
+   "src/app.rs": 978,
    "src/host_and_snippet_handlers.rs": 976,
    "src/lock_and_settings_handlers.rs": 562,
    "src/main.rs": 320,
@@ -90,7 +91,7 @@
    "src/ui/logger_panel.rs": 784,
    "src/ui/manager.rs": 2035,
    "src/ui/mod.rs": 25,
-   "src/ui/modals.rs": 3965,
+   "src/ui/modals.rs": 3978,
    "src/ui/os_logo.rs": 522,
    "src/ui/palette.rs": 251,
    "src/ui/quick_terminal.rs": 705,
@@ -101,8 +102,8 @@
    "src/ui/terminal_page.rs": 1302,
    "src/ui/titlebar.rs": 387,
    "src/ui/tunnels_page.rs": 738,
-   "src/ui/update_modal.rs": 993,
-   "src/ui/vnc_page.rs": 354
+   "src/ui/update_modal.rs": 1002,
+   "src/ui/vnc_page.rs": 692
   },
   "glyph-mcp": {
    "build.rs": 16,
@@ -120,9 +121,9 @@
   },
   "glyph-vnc": {
    "src/keysym.rs": 147,
-   "src/lib.rs": 11,
-   "src/rfb.rs": 1380,
-   "src/widget.rs": 328,
+   "src/lib.rs": 12,
+   "src/rfb.rs": 1534,
+   "src/widget.rs": 320,
    "tests/vnc_e2e.rs": 849
   }
  }
