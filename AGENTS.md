@@ -28,7 +28,7 @@ Glyph/
 │   ├── check_linux_glibc.py  # Fails the release if a Linux file needs a newer glibc than LINUX_GLIBC in release.yml
 │   ├── legacy-mcp-shim.cjs   # Bridge for MCP configs written by Glyph v2
 │   └── tests/                # test_install.sh, test_gen_update_metadata.py, test_check_linux_glibc.py (run by ci.yml)
-├── packaging/                # winget, Scoop, Homebrew and AUR files; copied by hand to where each is published (see packaging/README.md)
+├── packaging/                # Arch Linux (AUR) package files; copied by hand to the AUR (see packaging/README.md)
 ├── website/                  # Marketing page: static HTML/CSS/JS in public/, no build step (see website/README.md)
 ├── render.yaml               # Render static-site settings and security headers for website/public
 ├── deny.toml                 # cargo-deny: advisories, licence allow-list, banned crates, crates.io only
