@@ -65,7 +65,7 @@ jobs:
             exit 1
           fi
           gh release download "$TAG" --dir packages \
-            --pattern 'glyph-ssh[-_]*' --pattern SHA256SUMS.txt
+            --pattern 'glyph-ssh*' --pattern SHA256SUMS.txt
           cd packages
           grep -E '  glyph-ssh[-_]' SHA256SUMS.txt | sha256sum --check --strict
           rm SHA256SUMS.txt
