@@ -126,7 +126,9 @@ const refresh = async () => {
     const all = await api("/releases?per_page=100", trimReleases);
     const fresh = usable(all);
     if (!fresh.length) throw new Error("no release");
-    showReleases(fresh, true);
+    // The answer kept by this browser can be older than the copy on this site.
+    const older = shown.length && new Date(fresh[0].published_at) < new Date(shown[0].published_at);
+    showReleases(older ? shown : fresh, true);
     const count = all.flatMap((r) => r.assets).filter((f) => !/\.(yml|txt|blockmap)$/.test(f.name)).reduce((sum, f) => sum + f.download_count, 0);
     setText("[data-downloads]", count.toLocaleString("en"));
     for (const n of $$("[data-needs-downloads]")) n.hidden = false;

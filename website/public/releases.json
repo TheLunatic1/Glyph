@@ -1,11 +1,123 @@
 [
  {
+  "tag_name": "v3.0.10",
+  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.10",
+  "published_at": "2026-12-25T06:57:08Z",
+  "draft": false,
+  "prerelease": false,
+  "body": "## v3.0.10 \u2014 No More Flickering Panels\n\n**Linux:** the desktop app and command line need glibc 2.35 or newer. Built-in ZeroTier needs glibc 2.38 or newer. `ldd --version` shows yours.\n\n### Fixes\n- **Panels no longer turn dark and flicker on computers without a usable graphics card.** There Glyph is drawn by the processor, and iced's software renderer painted the shadow of a panel again at every small update, such as moving the mouse over a button. Seen on Linux with an Intel HD 2500. Panels and dialogs now have no shadow.\n\n\n**Full Changelog**: https://github.com/TheLunatic1/Glyph/compare/v3.0.9...v3.0.10",
+  "assets": [
+   {
+    "name": "Glyph-Setup-3.0.10.exe",
+    "size": 18570327,
+    "digest": "sha256:948b25543240e04cb89c1fc30f2dc432138a7df4ae2cfa9b3240f25441877cd2",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-Setup-3.0.10.exe"
+   },
+   {
+    "name": "glyph-ssh-3.0.10-1-x86_64.pkg.tar.zst",
+    "size": 31709693,
+    "digest": "sha256:95cb63700a2153790e699728623c3e6b770c0dbabd98515479cdd918e54b25db",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/glyph-ssh-3.0.10-1-x86_64.pkg.tar.zst"
+   },
+   {
+    "name": "glyph-ssh-3.0.10-1.x86_64.rpm",
+    "size": 36148672,
+    "digest": "sha256:f374f88f169636b8f00a6e34840fa72375c88e7e882f20dc8f925784538a4834",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/glyph-ssh-3.0.10-1.x86_64.rpm"
+   },
+   {
+    "name": "glyph-ssh_3.0.10_amd64.deb",
+    "size": 35322048,
+    "digest": "sha256:02ed593b51255985fdb01bbecbd48e490845600b86918c7a69ef8710fb39cb9b",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/glyph-ssh_3.0.10_amd64.deb"
+   },
+   {
+    "name": "Glyph-v3.0.10-linux-x64-cli.tar.gz",
+    "size": 8435724,
+    "digest": "sha256:61ee33ed947123e48857a58e5e1c208a8248f3a55f07a8dc1360cc96f992515e",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-linux-x64-cli.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.10-linux-x64.AppImage",
+    "size": 32709112,
+    "digest": "sha256:fdb3a1c76a1e5f5e8766de8812871c6869e1d3a5897bf0e48434b2ba95d6c7b6",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-linux-x64.AppImage"
+   },
+   {
+    "name": "Glyph-v3.0.10-linux-x64.tar.gz",
+    "size": 34761660,
+    "digest": "sha256:8ea700fe2f899c045b58b39364723d9c014a9d8a5d91d349a0ab56bf5373e9e4",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-linux-x64.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.10-macos-universal-cli.tar.gz",
+    "size": 13065592,
+    "digest": "sha256:1325a9f1291bb0e61c1078d89866525a2d61a4a23c0521492905c4e132b70455",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-macos-universal-cli.tar.gz"
+   },
+   {
+    "name": "Glyph-v3.0.10-macos-universal.dmg",
+    "size": 60344843,
+    "digest": "sha256:7f12e4795f4c301438e9c846d51dcd4d926bd71d8b5bada9f7cb9f9560dcc0f6",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-macos-universal.dmg"
+   },
+   {
+    "name": "Glyph-v3.0.10-macos-universal.zip",
+    "size": 54818039,
+    "digest": "sha256:2e99568dc0da15c37757dfc0cb2358c01abc87adcd0f50f3f1c95f1378208c54",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-macos-universal.zip"
+   },
+   {
+    "name": "Glyph-v3.0.10-windows-x64-cli.exe",
+    "size": 16193536,
+    "digest": "sha256:0a0dc0d2ddd22b6e04d971e6f6c2c99c8ed3eb8b612fc6357cfc360bdd73e058",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-windows-x64-cli.exe"
+   },
+   {
+    "name": "Glyph-v3.0.10-windows-x64.exe",
+    "size": 47212032,
+    "digest": "sha256:a7396480ab9fe040f43b1863059efab4a667e5c01d85615b3637a8bd87d9cf08",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-windows-x64.exe"
+   },
+   {
+    "name": "Glyph-v3.0.10-windows-x64.zip",
+    "size": 26538716,
+    "digest": "sha256:87bf620279b255cc642a07fb99f7ba55231bf57d1eefa812606afcfa933ed79c",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/Glyph-v3.0.10-windows-x64.zip"
+   },
+   {
+    "name": "latest-linux.yml",
+    "size": 34053,
+    "digest": "sha256:adffc55275b28295ab8bc2927456fe0328d361a81a0fdc9daf2e05546940dfbd",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/latest-linux.yml"
+   },
+   {
+    "name": "latest-mac.yml",
+    "size": 34218,
+    "digest": "sha256:3ed0ca35395653cc5c6080aa7c5000ed6d103e8f7353cfd628c8c08b1eda1fbc",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/latest-mac.yml"
+   },
+   {
+    "name": "latest.yml",
+    "size": 34033,
+    "digest": "sha256:3db68218a836c350006bfb044c417c9b30657bd24fe7caf6de10f7a1f33d080e",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/latest.yml"
+   },
+   {
+    "name": "SHA256SUMS.txt",
+    "size": 1278,
+    "digest": "sha256:972d19065bfb24a1421a6044008db7e98328a05da7dfde672f547d62cb83a06a",
+    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.10/SHA256SUMS.txt"
+   }
+  ]
+ },
+ {
   "tag_name": "v3.0.9",
   "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.9",
   "published_at": "2026-12-24T20:21:56Z",
   "draft": false,
   "prerelease": false,
-  "body": "## v3.0.9 \u2014 Install on Linux with apt, dnf, zypper or pacman\n\n**Linux:** the desktop app and command line need glibc 2.35 or newer. Built-in ZeroTier needs glibc 2.38 or newer. `ldd --version` shows yours.\n\n### New\n- **Glyph as a Linux package.** Add Glyph's package repository once with `curl -fsSL https://glyph.nratlabs.com/linux | sudo sh`, then install with `sudo apt install glyph-ssh`, `sudo dnf install glyph-ssh`, `sudo zypper install glyph-ssh` or `sudo pacman -Syu glyph-ssh`. Glyph then updates together with the rest of the system. The package brings the system libraries the desktop app needs, including `libxkbcommon-x11`, without which it does not start on X11. The package lists are signed. For x86_64; installing, starting and updating was tested in containers of Ubuntu 22.04 and 24.04, Debian 12, Fedora, openSUSE Tumbleweed and Arch Linux.\n- **The `.deb`, `.rpm` and pacman packages are part of each release** as single files too.\n\n### Changes\n- **A packaged copy leaves updating to the package manager.** The desktop app and `glyph-cli update` show the command to run instead of replacing files the system manages. All other downloads update as before.\n\n\n**Full Changelog**: https://github.com/TheLunatic1/Glyph/compare/v3.0.8...v3.0.9",
+  "body": "",
   "assets": [
    {
     "name": "Glyph-Setup-3.0.9.exe",
@@ -390,100 +502,6 @@
     "size": 975,
     "digest": "sha256:9438b48f26f59cbb7696084982a91a68c1fa71bb4b19cd8eed4fe8572263df1c",
     "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.6/SHA256SUMS.txt"
-   }
-  ]
- },
- {
-  "tag_name": "v3.0.5",
-  "html_url": "https://github.com/TheLunatic1/Glyph/releases/tag/v3.0.5",
-  "published_at": "2026-12-19T19:27:32Z",
-  "draft": false,
-  "prerelease": false,
-  "body": "",
-  "assets": [
-   {
-    "name": "Glyph-Setup-3.0.5.exe",
-    "size": 18535604,
-    "digest": "sha256:119f332fdc97e4c6138ffcf5f1f84212f7b7db0823e36d10c6eae88537866e07",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-Setup-3.0.5.exe"
-   },
-   {
-    "name": "Glyph-v3.0.5-linux-x64-cli.tar.gz",
-    "size": 8393329,
-    "digest": "sha256:cb90f14c7e87e6e19990bcf972f349df2ec5ddd6abef4f38f12dd0cf463c1a69",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-linux-x64-cli.tar.gz"
-   },
-   {
-    "name": "Glyph-v3.0.5-linux-x64.AppImage",
-    "size": 32676344,
-    "digest": "sha256:51ddcd5544462bf343dfa1a164052c2909c894fb0f4d47cdd99caafcf9397cf0",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-linux-x64.AppImage"
-   },
-   {
-    "name": "Glyph-v3.0.5-linux-x64.tar.gz",
-    "size": 34725289,
-    "digest": "sha256:266a8529e96137b1e9886ab996a3200f1f549699c05bf6616d76a7e0fc63df92",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-linux-x64.tar.gz"
-   },
-   {
-    "name": "Glyph-v3.0.5-macos-universal-cli.tar.gz",
-    "size": 12972077,
-    "digest": "sha256:b2d50b8ea99d7564a124faa51e0016736419538bb472d2ff970fc37d0209c2d6",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-macos-universal-cli.tar.gz"
-   },
-   {
-    "name": "Glyph-v3.0.5-macos-universal.dmg",
-    "size": 62967076,
-    "digest": "sha256:6c427bb7c6fdbadfcd603c1a397a54c88218c53c46849ccbc76603e9498f6cb7",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-macos-universal.dmg"
-   },
-   {
-    "name": "Glyph-v3.0.5-macos-universal.zip",
-    "size": 57486268,
-    "digest": "sha256:511a95003590d2b0cb70220211436bac1766cfcc507707a12ee0c8a0d3b8d2dc",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-macos-universal.zip"
-   },
-   {
-    "name": "Glyph-v3.0.5-windows-x64-cli.exe",
-    "size": 16096768,
-    "digest": "sha256:4ebababf5f669da24a8a88a89a06d7c4fb079f4769f5e51790978f9faa066232",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-windows-x64-cli.exe"
-   },
-   {
-    "name": "Glyph-v3.0.5-windows-x64.exe",
-    "size": 47016448,
-    "digest": "sha256:231df1e65eb3c05e4adc75b1fafcffa28e37bc15e075a81af08e0e12c1162ae8",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-windows-x64.exe"
-   },
-   {
-    "name": "Glyph-v3.0.5-windows-x64.zip",
-    "size": 26455088,
-    "digest": "sha256:f4f7942e201aea049240acecf8a0bfc2306e9a2fc689866f7b18d9d7e795a279",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/Glyph-v3.0.5-windows-x64.zip"
-   },
-   {
-    "name": "latest-linux.yml",
-    "size": 30235,
-    "digest": "sha256:0578a9e045cf2afeba35f74ba49299fb34d01499e8f4f33430ea04d9ca14f863",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/latest-linux.yml"
-   },
-   {
-    "name": "latest-mac.yml",
-    "size": 30399,
-    "digest": "sha256:5e8c2554e0820b4a687f5be3a57d345d971bbb936f0d1b632c4102f560017614",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/latest-mac.yml"
-   },
-   {
-    "name": "latest.yml",
-    "size": 30215,
-    "digest": "sha256:f122e2757890e613ed0b1260477ed83c3cda2d64b64f78f2f2f3de24d4337d6b",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/latest.yml"
-   },
-   {
-    "name": "SHA256SUMS.txt",
-    "size": 975,
-    "digest": "sha256:0aa22e3124df88530addcfd83c2c9bfc35a42b77d6d4ec2746f9fd26a61b1dd5",
-    "browser_download_url": "https://github.com/TheLunatic1/Glyph/releases/download/v3.0.5/SHA256SUMS.txt"
    }
   ]
  }

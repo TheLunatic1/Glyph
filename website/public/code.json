@@ -3,12 +3,12 @@
   "glyph-api": 5579,
   "glyph-cli": 5421,
   "glyph-core": 25955,
-  "glyph-desktop": 34089,
+  "glyph-desktop": 34106,
   "glyph-mcp": 3799,
   "glyph-terminal": 2873,
   "glyph-vnc": 2862
  },
- "tests": 411,
+ "tests": 412,
  "files": {
   "glyph-api": {
    "src/lib.rs": 3650,
@@ -76,7 +76,7 @@
    "src/main.rs": 320,
    "src/palette_and_quick_terminal_handlers.rs": 514,
    "src/sftp_and_tunnel_handlers.rs": 872,
-   "src/theme.rs": 622,
+   "src/theme.rs": 639,
    "src/tray.rs": 124,
    "src/ui/commands_page.rs": 654,
    "src/ui/confirm.rs": 105,
