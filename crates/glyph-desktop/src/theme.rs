@@ -1,7 +1,7 @@
 use iced::font::{Family, Weight};
 use iced::theme::Palette;
 use iced::widget::{button, container, image, pick_list, scrollable, text_editor, text_input};
-use iced::{color, Background, Border, Color, Font, Shadow, Theme, Vector};
+use iced::{color, Background, Border, Color, Font, Shadow, Theme};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -227,6 +227,9 @@ pub fn dark_800_bg(_: &Theme) -> container::Style {
     }
 }
 
+// No style here may draw a shadow. Without a usable graphics card iced draws on
+// the processor (iced_tiny_skia), and up to 0.14.1 that repaints the whole shadow
+// at every small update, so panels get darker each time and flicker.
 pub fn glass_panel(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(DARK_800)),
@@ -236,11 +239,7 @@ pub fn glass_panel(_: &Theme) -> container::Style {
             width: 1.0,
             radius: 12.0.into(),
         },
-        shadow: Shadow {
-            color: rgba(Color::BLACK, 0.20),
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 4.0,
-        },
+        shadow: Shadow::default(),
         snap: true,
     }
 }
@@ -291,11 +290,7 @@ pub fn modal_card(_: &Theme) -> container::Style {
             width: 1.0,
             radius: 14.0.into(),
         },
-        shadow: Shadow {
-            color: rgba(Color::BLACK, 0.45),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 14.0,
-        },
+        shadow: Shadow::default(),
         snap: true,
     }
 }
@@ -578,6 +573,7 @@ pub fn dark_scrollable(theme: &Theme, status: scrollable::Status) -> scrollable:
         radius: 4.0.into(),
         ..Default::default()
     };
+    base.auto_scroll.shadow = Shadow::default();
     base.horizontal_rail.background = Some(Background::Color(Color::TRANSPARENT));
     base.horizontal_rail.border = Border::default();
     base.horizontal_rail.scroller.background = Background::Color(thumb);
@@ -618,5 +614,26 @@ pub fn dark_text_editor(_: &Theme, status: text_editor::Status) -> text_editor::
         placeholder: TEXT_DIM,
         value: TEXT_LIGHT,
         selection: rgba(BRAND_500, 0.35),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panels_and_cards_draw_no_shadow() {
+        let theme = Theme::Dark;
+        let idle = scrollable::Status::Active {
+            is_horizontal_scrollbar_disabled: false,
+            is_vertical_scrollbar_disabled: false,
+        };
+        for shadow in [
+            glass_panel(&theme).shadow,
+            modal_card(&theme).shadow,
+            dark_scrollable(&theme, idle).auto_scroll.shadow,
+        ] {
+            assert_eq!(shadow, Shadow::default());
+        }
     }
 }

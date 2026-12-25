@@ -1,3 +1,8 @@
+## Unreleased
+
+### Fixes
+- **Panels no longer turn dark and flicker on computers without a usable graphics card.** There Glyph is drawn by the processor, and iced's software renderer painted the shadow of a panel again at every small update, such as moving the mouse over a button. Seen on Linux with an Intel HD 2500. Panels and dialogs now have no shadow.
+
 ## v3.0.9 — Install on Linux with apt, dnf, zypper or pacman
 
 ### New
